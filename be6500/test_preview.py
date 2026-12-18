@@ -22,9 +22,10 @@ class Preview(unittest.TestCase):
     def test_panel(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)
-            (root/'web').mkdir()
+            (root/'web/cgi-bin').mkdir(parents=True)
+            cgi = root/'web/cgi-bin/profile'
             (root/'be6500.version').write_text('test')
-            (root/'cgi').write_bytes(self.files['web/cgi-bin/profile'])
+            cgi.write_bytes(self.files['web/cgi-bin/profile'])
             (root/'menu.sh').write_text(r'''
 [ "$1" = profile ] || exit 1
 echo "$2" >> calls
@@ -41,7 +42,7 @@ esac
                          CONTENT_TYPE='application/x-shellcrash',DOCUMENT_ROOT=str(root/'web'),
                          QUERY_STRING=op,CONTENT_LENGTH=str(len(payload.encode())))
                 env.update(extra)
-                r=subprocess.run(SHELL+['cgi'],env=env,cwd=d,input=payload.encode(),
+                r=subprocess.run(SHELL+[str(cgi)],env=env,cwd=d,input=payload.encode(),
                                  capture_output=True,timeout=5,check=True)
                 headers,body=r.stdout.split(b'\r\n\r\n')
                 self.assertIn(('Status: '+str(code)).encode(),headers)
@@ -54,7 +55,12 @@ esac
             request('other',code=400)
             request('apply','https://example.org\nextra\n',400)
             request('apply','https://example.org/'+'a'*4096+'\n',400)
+            request('refresh',code=403,DOCUMENT_ROOT='')
+            request('refresh',code=403,DOCUMENT_ROOT='',SCRIPT_FILENAME='web/cgi-bin/profile')
+            request('refresh',code=403,DOCUMENT_ROOT=str(root),SCRIPT_FILENAME='/other/web/cgi-bin/profile')
             self.assertFalse((root/'calls').exists())
+            for doc in ('', str(root/'web'), str(root/'wrong')):
+                self.assertTrue(request('status',DOCUMENT_ROOT=doc,SCRIPT_FILENAME=str(cgi))['running'])
             self.assertTrue(request('status')['running'])
             url='https://example.org/配置?token=private&v=1\n'
             self.assertEqual(request('apply',url)['result'],'applied')
