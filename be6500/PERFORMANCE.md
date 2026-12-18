@@ -82,3 +82,9 @@ python3 -B be6500/optimize-profile.py complete.yaml candidate.yaml
 - 仅为定制版 CrashCore 设 GOMEMLIMIT=96MiB，已有非空环境值优先。基于历史 RSS 约 39–52 MiB 选择保守起点，保留 Go 默认 GOGC 和调度策略。目标是缓解高峰内存压力，不能保证 RSS 上限或日常内存下降，接近目标可能增加 GC 的 CPU 成本。
 - 移除每次读配置时旧 DNS 转换器的端口扫描、重复启动槽位读取、延时五秒日志任务和 Padavan 保存分支。启动日志直接记录。无自定义任务且未用 legacy 守护时不重装 cron。表内容未变时跳过提交。保留原有守护、启动门禁、iptables 和电视绕过。
 - 开发机运行 python3 -B be6500/test-lean-runtime.py 覆盖启动命令作用域、PID、继承环境、CLI 与 cron。实机只需按既有 stage → upgrade 流程，检查运行服务、面板以及进程环境。只读目标变量，不上传整个 environ。若实际固件启动脚本未采用 command.env，不能认定该变量已生效。
+
+### 2026-12-19 实机配置复核
+
+仅更新可信发布机的 optimize-profile.py。脚本拒绝含已知脱敏占位符的输入，禁止用脱敏导出覆盖生产。以原始完整 YAML 生成新文件，未修改线上 URL。移除 external-ui 和 external-ui-url，独立面板仍由 uhttpd 提供。若仍需原版自带仪表盘，请保留原版独立配置。仅针对 domain 类型 youtube 的已知 AND 条件调整短路顺序，不改变规则位置、策略及其他规则集。32 个源均保留，未根据文件名推断重叠。
+
+默认保留 HTTP 80 和 8080-8880；仅在确认其他端口不依赖 HTTP 嗅探时可追加 --narrow-http 缩到 80 和 8080。TLS/QUIC 443、8443 与 skip-domain 不变。该选项可能影响非标准端口的识别，不随运行包自动启用。

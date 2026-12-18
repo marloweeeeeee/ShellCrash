@@ -61,6 +61,27 @@ rule-providers:
         self.assertTrue(auto['proxy-providers']['home-source']['health-check']['enable'])
         self.assertEqual(auto['proxy-providers']['home-source']['interval'], 600)
 
+    def test_router_rules(self):
+        old = 'AND,((RULE-SET,youtube),(NETWORK,UDP),(DST-PORT,443)),REJECT'
+        text = sample.replace('  - MATCH,DIRECT','  - '+old+'\n  - MATCH,DIRECT').replace(
+            '  skip-domain:', '  sniff:\n    HTTP:\n      ports: [80, 8080-8880]\n  skip-domain:')
+        text += """external-ui: ui
+external-ui-url: https://example.invalid/old.zip
+rule-providers:
+  youtube:
+    behavior: domain
+"""
+        out, _ = opt(text)
+        actual = yaml.safe_load(out)
+        self.assertNotIn('external-ui', actual)
+        self.assertNotIn('external-ui-url', actual)
+        self.assertEqual(actual['rules'][-2], 'AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,youtube)),REJECT')
+        self.assertEqual(actual['sniffer']['sniff']['HTTP']['ports'], [80,'8080-8880'])
+        self.assertEqual(opt(out), (out, []))
+        trimmed, _ = opt(text, True)
+        self.assertEqual(yaml.safe_load(trimmed)['sniffer']['sniff']['HTTP']['ports'], [80,8080])
+        self.assertEqual(opt(trimmed, True), (trimmed, []))
+
     def test_refuse(self):
         for value in [sample.replace('www.caltech.edu','other'),sample.replace('dns:', 'dns: &config'),
                       sample+'dns: {}\n',sample.replace('fake-ip','redir-host')]:

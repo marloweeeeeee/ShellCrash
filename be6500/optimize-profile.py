@@ -7,7 +7,7 @@ import sys
 import yaml
 
 
-def optimize(text):
+def optimize(text, narrow_http=False):
     # Preserve quoted values, comments, credentials and indentation verbatim.
     # Refuse ambiguous syntax rather than reserializing a whole Mihomo profile.
     if any(e.anchor for e in yaml.parse(text, Loader=yaml.SafeLoader) if hasattr(e, 'anchor')):
@@ -70,6 +70,45 @@ def optimize(text):
                 if health.get('enable') is True:
                     field(health, mapping(fields['health-check']), 'enable', False)
 
+    # The managed LAN panel is independent of Mihomo's dashboard.
+    for name in ('external-ui', 'external-ui-url'):
+        if name not in top:
+            continue
+        value = top[name]
+        key = next(k for k, _ in tree.value if k.value == name)
+        if not isinstance(value, yaml.ScalarNode) or key.start_mark.line != value.end_mark.line:
+            raise ValueError
+        edits.append((key.start_mark.index, value.end_mark.index, ''))
+        del data[name]
+        changes.append(name)
+
+    # AND stops at its first false predicate. The rule remains in place.
+    old = 'AND,((RULE-SET,youtube),(NETWORK,UDP),(DST-PORT,443)),REJECT'
+    new = 'AND,((NETWORK,UDP),(DST-PORT,443),(RULE-SET,youtube)),REJECT'
+    youtube = data.get('rule-providers', {}).get('youtube', {})
+    if youtube.get('behavior') == 'domain' and old in data.get('rules', []):
+        for i, rule in enumerate(data['rules']):
+            if rule != old:
+                continue
+            item = top['rules'].value[i]
+            if top['rules'].flow_style or item.start_mark.line != item.end_mark.line:
+                raise ValueError
+            edits.append((item.start_mark.index, item.end_mark.index, new))
+            data['rules'][i] = new
+            changes.append('youtube-udp-guard')
+
+    if narrow_http:
+        http = mapping(mapping(sniffer['sniff'])['HTTP'])
+        ports = data['sniffer']['sniff']['HTTP']['ports']
+        # Opt-in only: sites on other HTTP ports may rely on sniffing.
+        if ports == [80, '8080-8880']:
+            item = http['ports'].value[1]
+            edits.append((item.start_mark.index, item.end_mark.index, '8080'))
+            ports[1] = 8080
+            changes.append('http-ports')
+        elif ports != [80, 8080]:
+            raise ValueError
+
     def dedup(nodes, section, name):
         node = nodes.get(name)
         if not isinstance(node, yaml.SequenceNode) or node.flow_style:
@@ -85,7 +124,7 @@ def optimize(text):
             plain = re.fullmatch(r' *- +', text[start:item.start_mark.index])
             # Limit rule removal to literal, deterministic predicates.
             eligible = name != 'rules' or value.startswith(('DOMAIN,','DOMAIN-SUFFIX,','DOMAIN-KEYWORD,','SRC-IP-CIDR,'))
-            if value in seen and plain and eligible and not text[item.end_mark.index:end+1].strip():
+            if '<NODE-IP>' not in value and value in seen and plain and eligible and not text[item.end_mark.index:end+1].strip():
                 edits.append((start, end+1, ''))
                 changes.append(name)
             else:
@@ -109,12 +148,16 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('candidate', type=Path)
+    parser.add_argument('--narrow-http', action='store_true',
+                        help='restrict 80 + 8080-8880 HTTP sniffing to 80 and 8080')
     args = parser.parse_args()
     try:
         raw = args.source.read_bytes()
         if len(raw) > 2097152:
             raise ValueError
-        out, changes = optimize(raw.decode('utf-8'))
+        if b'<NODE-IP>' in raw or b'<TOKEN>' in raw:
+            raise ValueError
+        out, changes = optimize(raw.decode('utf-8'), args.narrow_http)
         payload = out.encode()
         if len(payload) > 2097152:
             raise ValueError
