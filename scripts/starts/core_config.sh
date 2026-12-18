@@ -27,6 +27,27 @@ gen_ua(){  #自动生成ua
     }
     [ "$user_agent" = "none" ] && unset user_agent
 }
+# Stage on the destination filesystem. A failed copy never truncates live YAML.
+save_core_config() (
+    umask 077
+    [ -s "$core_config_new" ] && [ -n "$core_config" ] || exit 1
+    [ ! -L "$core_config" ] && [ ! -d "$core_config" ] || exit 1
+    if [ -s "$core_config" ] && compare "$core_config_new" "$core_config"; then
+        exit 0
+    fi
+    stage="$core_config.stage.$$"
+    mkdir "$stage" || exit 1
+    trap 'rm -f "$stage/new" "$stage/backup"; rmdir "$stage"' EXIT
+    trap 'exit 1' HUP INT TERM
+    cp "$core_config_new" "$stage/new" && compare "$core_config_new" "$stage/new" || exit 1
+    if [ -s "$core_config" ]; then
+        [ ! -d "$core_config.bak" ] || exit 1
+        cp "$core_config" "$stage/backup" && compare "$core_config" "$stage/backup" || exit 1
+        mv -f "$stage/backup" "$core_config.bak" || exit 1
+    fi
+    mv -f "$stage/new" "$core_config" || exit 1
+)
+
 get_core_config() { #下载内核配置文件
     [ -z "$rule_link" ] && rule_link=1
     [ -z "$server_link" ] || [ $server_link -gt $(grep -aE '^4' "$CRASHDIR"/configs/servers_${i18n}.list | wc -l) ] && server_link=1
@@ -85,7 +106,7 @@ get_core_config() { #下载内核配置文件
                 server_link=$((server_link + 1))
                 setconfig server_link $server_link
                 Https=""
-                get_core_config
+                get_core_config || return 1
             fi
         fi
     else
@@ -96,13 +117,11 @@ get_core_config() { #下载内核配置文件
             . "$CRASHDIR"/starts/clash_config_check.sh
         fi
         check_config
-        #如果不同则备份并替换文件
-        if [ -s "$core_config" ]; then
-            compare "$core_config_new" "$core_config"
-            [ "$?" = 0 ] || mv -f "$core_config" "$core_config".bak && mv -f "$core_config_new" "$core_config"
-        else
-            mv -f "$core_config_new" "$core_config"
+        if ! save_core_config; then
+            logger "配置写入失败，未替换当前配置" 31
+            return 1
         fi
+        rm -f "$core_config_new"
         echo -e "\033[32m已成功获取配置文件！\033[0m"
     fi
     return 0
