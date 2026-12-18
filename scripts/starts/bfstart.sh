@@ -107,7 +107,7 @@ set_udp_buffer_limit
 if [ ! -f "$core_config" ]; then
     if [ -n "$Url" -o -n "$Https" ]; then
         logger "未找到配置文件，正在下载！" 33
-        . "$CRASHDIR"/starts/core_config.sh && get_core_config
+        . "$CRASHDIR"/starts/core_config.sh && get_core_config || exit 1
     else
         logger "未找到配置文件链接，请先导入配置文件！" 31
         exit 1
