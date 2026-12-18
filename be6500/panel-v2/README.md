@@ -1,4 +1,4 @@
-# 手机面板 v2：v0.4.12 永久预览
+# 手机面板 v2：v0.4.13 永久预览
 
 从已实机使用的 7be6e9e 局域网版继续开发。新面板编译进 **单独的永久预览包**；
 不修改路由器安装、启动或回退脚本，也不替换已验收的 v0.4.5 包。Muse 先离线审核，再走原有永久管理器的暂存和升级路径。老弟不直接部署。
@@ -8,7 +8,7 @@ python3 -B be6500/build.py --panel-v2
 python3 -B be6500/test_panel_v2_build.py
 ```
 
-产物 `dist/ShellCrash-BE6500Pro-v0.4.12-permanent-preview.tar.gz` 保留永久管理器 ABI 1。原命令
+产物 `dist/ShellCrash-BE6500Pro-v0.4.13-permanent-preview.tar.gz` 保留永久管理器 ABI 1。原命令
 `--permanent` 仍生成 7be6e9e 的 v0.4.5 局域网包，摘要
 `82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701`。
 把新版暂存作候选，沿原版已验收的回退流程升级；**不要重新 provision、不要重装原版**。

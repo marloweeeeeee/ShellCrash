@@ -2,9 +2,10 @@
 from calendar import timegm
 from pathlib import Path
 
+import subprocess
 import permanent_build
 
-VERSION = "0.4.12-permanent-preview"
+VERSION = "0.4.13-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
 
@@ -54,6 +55,61 @@ def tune_runtime(files, src):
         'stop)\n    sh "$CRASHDIR/libs/net-tune.sh" restore || :\n    logger').encode()
 
 
+def lean_runtime(files, src):
+    replace = permanent_build.replace
+    # trial.prepare moves task_cmd.sh even when there are no user tasks.
+    keep = {"menus/6_core_config.sh", "menus/task_cmd.sh",
+            "lang/chs/task_cmd.lang"}
+    for name in list(files):
+        if name.startswith(("menus/", "lang/")) and name not in keep:
+            del files[name]
+    for name in ("libs/sb_endpoints.sh", "libs/sb_inbounds.sh"):
+        del files[name]
+    files["menu.sh"] = (src / "managed-menu.sh").read_bytes()
+    files["libs/managed-launch.sh"] = (src / "managed-launch.sh").read_bytes()
+    # Only the old config converter uses this resolver discovery. Direct
+    # profiles already specify their own DNS. Keep readiness netstat intact.
+    cfg = files["libs/get_config.sh"].decode()
+    a = cfg.index('[ -z "$dns_nameserver" ] && {')
+    b = cfg.index('[ -z "$dns_fallback" ]', a)
+    files["libs/get_config.sh"] = replace(cfg, cfg[a:b], '').encode()
+    start = files["start.sh"].decode()
+    start = replace(start, "NF && !/start_legacy_wd.sh|运行时每/", "!/start_legacy_wd.sh|运行时每/")
+    anchor = '. "$CRASHDIR"/libs/get_config.sh'
+    files["start.sh"] = replace(start, anchor,
+        (src / "managed-command.sh").read_text() + anchor).encode()
+
+    cron = files["libs/set_cron.sh"].decode()
+    # Delay discovery until a real read/write needs the fallback directory.
+    i = cron.index('[ -z "$USER" ]')
+    discovery = cron[:i]
+    cron = cron[i:]
+    for fn in ("cronadd", "cronload"):
+        pos = cron.index("\n", cron.index(fn + "() (")) + 1
+        cron = cron[:pos] + '    sc_cron_dir\n' + cron[pos:]
+    cron = "sc_cron_dir() {\n" + discovery + "}\n" + cron
+    marker = '    cronadd "$cron_tmp/new" || exit 1'
+    files["libs/set_cron.sh"] = replace(cron, marker,
+        '    if [ -z "$cron_saved" ] && cmp -s "$cron_tmp/old" "$cron_tmp/new"; then exit 0; fi\n' + marker).encode()
+
+    bf = files["starts/bfstart.sh"].decode()
+    bf = replace(bf, '. "$CRASHDIR"/starts/check_core.sh\n', '')
+    bf = replace(bf, '        check_core || exit 1', '        exit 1')
+    bf = replace(bf, '    direct_select boot || exit 1\n    cp', '    cp')
+    files["starts/bfstart.sh"] = bf.encode()
+    af = files["starts/afstart.sh"].decode()
+    a = af.index('\t#推送日志')
+    b = af.index('\t#加载定时任务', a)
+    af = replace(af, af[a:b], '\tlogger ShellCrash服务已启动！\n')
+    a = af.index('\tCRON_LEGACY=')
+    b = af.index('\t#加载条件任务', a)
+    af = af[:a] + '\tif [ "$start_old" = ON ] || [ "$#" -gt 1 ]; then\n' + af[a:b] + '\tfi\n' + af[b:]
+    files["starts/afstart.sh"] = af.encode()
+    for name in ("start.sh", "menu.sh", "starts/afstart.sh", "libs/set_cron.sh",
+                 "libs/managed-launch.sh"):
+        subprocess.run(["sh", "-n"], input=files[name], check=True)
+
+
 def collect_panel_v2(permanent, source=None):
     src = source or Path(__file__).resolve().parent / "panel-v2"
     files = dict(permanent)
@@ -101,4 +157,5 @@ def collect_panel_v2(permanent, source=None):
     files[menu] = (body + "\n" + (src / "control.sh").read_text()
                    + "\n" + (src / "core-check.sh").read_text()).encode()
     tune_runtime(files, src)
+    lean_runtime(files, src.parent)
     return files

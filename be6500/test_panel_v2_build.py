@@ -29,8 +29,11 @@ class PanelV2Build(unittest.TestCase):
                                  "82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701")
                 with tarfile.open(old, "r:gz") as a, tarfile.open(new, "r:gz") as b:
                     self.assertEqual(set(b.getnames()) - set(a.getnames()),
-                                     {"libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh"})
-                    self.assertEqual(set(a.getnames()) - set(b.getnames()), {
+                                     {"libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh", "libs/managed-launch.sh"})
+                    retired = {n for n in a.getnames() if n.startswith(("menus/", "lang/")) and
+                               n not in {"menus/6_core_config.sh", "menus/task_cmd.sh", "lang/chs/task_cmd.lang"}}
+                    self.assertEqual(set(a.getnames()) - set(b.getnames()), retired | {
+                        "libs/sb_endpoints.sh", "libs/sb_inbounds.sh",
                         "starts/singbox_check.sh", "starts/singbox_modify.sh",
                         "starts/singbox_config_check.sh", "menus/providers_singbox.sh",
                         "starts/check_network.sh", "starts/clash_check.sh",
@@ -38,7 +41,7 @@ class PanelV2Build(unittest.TestCase):
                         "singbox_providers.list"})
                     delta = {name for name in set(a.getnames()) & set(b.getnames())
                              if a.extractfile(name).read() != b.extractfile(name).read()}
-                    self.assertEqual(delta, {"libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
+                    self.assertEqual(delta, {"libs/get_config.sh", "menu.sh", "libs/set_cron.sh", "libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
                                              "web/index.html", "web/style.css", "web/app.js",
                                              "web/cgi-bin/profile", "libs/nodes.lua"})
                     self.assertEqual(b.extractfile("be6500-permanent.abi").read(), b"1\n")
