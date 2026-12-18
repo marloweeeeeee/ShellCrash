@@ -4,7 +4,7 @@ from pathlib import Path
 
 import permanent_build
 
-VERSION = "0.4.11-permanent-preview"
+VERSION = "0.4.12-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
 
@@ -22,6 +22,8 @@ def static_mtime():
 def tune_runtime(files, src):
     replace = permanent_build.replace
     files["libs/net-tune.sh"] = (src.parent / "net-tune.sh").read_bytes()
+    for helper in ("web_save.sh", "web_restore.sh"):
+        files["libs/" + helper] = (src / helper).read_bytes()
     bf = files["starts/bfstart.sh"].decode()
     # Managed bundles require a direct slot. No legacy conversion or PAC.
     a = bf.index("set_udp_buffer_limit() {")
@@ -33,9 +35,17 @@ def tune_runtime(files, src):
     files["starts/bfstart.sh"] = bf.encode()
     for name in ("starts/singbox_check.sh", "starts/singbox_modify.sh",
                  "starts/singbox_config_check.sh", "menus/providers_singbox.sh",
+                 "starts/check_network.sh", "starts/clash_check.sh",
+                 "starts/clash_config_check.sh", "starts/clash_modify.sh",
                  "singbox_providers.list"):
         del files[name]
     af = files["starts/afstart.sh"].decode()
+    # Do not report startup complete before applying the fresh selection plan.
+    a = af.index('\t#还原面板配置')
+    b = af.index('\t#推送日志', a)
+    restore = af[a:b]
+    af = replace(af, restore, '')
+    af = replace(af, '\tdate +%s', restore + '\tdate +%s')
     marker = 'date +%s >"$TMPDIR"/crash_start_time'
     files["starts/afstart.sh"] = replace(af, marker,
         'sh "$CRASHDIR/libs/net-tune.sh" apply || :\n\t' + marker).encode()

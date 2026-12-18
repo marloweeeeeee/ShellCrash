@@ -33,10 +33,12 @@ class PanelV2Build(unittest.TestCase):
                     self.assertEqual(set(a.getnames()) - set(b.getnames()), {
                         "starts/singbox_check.sh", "starts/singbox_modify.sh",
                         "starts/singbox_config_check.sh", "menus/providers_singbox.sh",
+                        "starts/check_network.sh", "starts/clash_check.sh",
+                        "starts/clash_config_check.sh", "starts/clash_modify.sh",
                         "singbox_providers.list"})
                     delta = {name for name in set(a.getnames()) & set(b.getnames())
                              if a.extractfile(name).read() != b.extractfile(name).read()}
-                    self.assertEqual(delta, {"start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
+                    self.assertEqual(delta, {"libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
                                              "web/index.html", "web/style.css", "web/app.js",
                                              "web/cgi-bin/profile", "libs/nodes.lua"})
                     self.assertEqual(b.extractfile("be6500-permanent.abi").read(), b"1\n")

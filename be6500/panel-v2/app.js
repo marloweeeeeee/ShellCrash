@@ -2,7 +2,7 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.4.11-permanent-preview';
+  const PANEL_VERSION = '0.4.12-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,

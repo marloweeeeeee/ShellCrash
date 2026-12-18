@@ -14,6 +14,41 @@ if op == "delay" then
     print(json.encode({delay=n}))
     return
 end
+if op == "snapshot" or op == "changes" then
+    local current = json.decode(io.read("*a")).proxies
+    local saved = {}
+    if op == "changes" then
+        local file = assert(io.open(arg[2], "rb"))
+        saved = json.decode(file:read("*a"))
+        file:close()
+    end
+    local entries = {}
+    for name,p in pairs(current) do
+        if valid(name) and p.type == "Selector" and not p.hidden and type(p.all) == "table" then
+            local wanted = saved[name]
+            if op == "snapshot" then wanted = p.now end
+            if valid(wanted) then
+                for _,member in ipairs(p.all) do
+                    if member == wanted then
+                        if op == "snapshot" then
+                            entries[#entries+1] = json.encode(name)..":"..json.encode(wanted)
+                        elseif p.now ~= wanted then
+                            entries[#entries+1] = escape(name).." "..json.encode({name=wanted})
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+    table.sort(entries)
+    if op == "snapshot" then
+        if #entries > 0 then print("{"..table.concat(entries,",").."}") end
+    else
+        print(table.concat(entries,"\n"))
+    end
+    return
+end
 local group, node = io.read("*l"), io.read("*l")
 -- The standalone /proxies map can omit provider members. Do not use
 -- presence in that map as a prerequisite for measuring a selector choice.
@@ -60,18 +95,20 @@ local function kind(name)
 end
 local list = {}
 for name,p in pairs(proxies) do
-    if p.type == "Selector" and valid(name) and type(p.all)=="table" and not p.hidden then
+    if (op == "groups" or name == group) and p.type == "Selector" and valid(name) and type(p.all)=="table" and not p.hidden then
         local choices, kinds = {}, {}
         for _,v in ipairs(p.all) do
             if valid(v) then
-                choices[#choices+1] = v
-                kinds[v] = kind(v)
+                if op == "groups" then
+                    choices[#choices+1] = v
+                    kinds[v] = kind(v)
+                end
                 if group == name and node == v then
                     if op == "select" then
                         print(escape(name))
                         print(json.encode({name=v}))
                     elseif op == "measure" then
-                        if kinds[v] ~= "node" or owners[v] == false then os.exit(1) end
+                        if kind(v) ~= "node" or owners[v] == false then os.exit(1) end
                         if owners[v] then
                             print("providers/proxies/"..escape(owners[v]).."/"..escape(v).."/healthcheck")
                         else
