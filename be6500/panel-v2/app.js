@@ -2,13 +2,27 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.4.7-permanent-preview';
+  const PANEL_VERSION = '0.4.8-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
+    'core-check': 15000, rules: 10000, 'update-rules': 100000,
     select: 12000, measure: 22000, refresh: 400000, rollback: 400000, apply: 400000
   });
   const labels = Object.freeze({ rule: '分流', direct: '直连', global: '全局' });
+  const choiceKinds = new Set(['node', 'group', 'action', 'unknown']);
+  const builtInActions = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE']);
+  const coreMessages = Object.freeze({
+    update_available: '有新版',
+    up_to_date: '已是官方稳定版',
+    ahead: '当前版本高于官方稳定版',
+    alpha_different: '官方 Alpha 构建不同，未确认更新',
+    unavailable: '暂未读到可核对的官方版本',
+    unrecognized: '当前构建未能与官方版本比较'
+  });
+  const ruleOutcomes = Object.freeze({
+    updated: '已更新', failed: '失败', skipped: '已跳过', uncertain: '结果未确认'
+  });
   const errors = Object.freeze({
     forbidden: '此入口没有面板访问权限，请使用路由器允许的地址。',
     invalid: '面板接口拒绝了请求。',
@@ -71,7 +85,14 @@
               !Array.isArray(g.choices) || g.choices.length === 0 ||
               !g.choices.every(validName)) throw fail('malformed');
           seen.add(g.name);
-          return { name: g.name, now: validName(g.now) ? g.now : null, choices: [...new Set(g.choices)] };
+          const choices = [...new Set(g.choices)];
+          const kinds = Object.create(null);
+          if (object(g.kinds)) {
+            for (const name of choices) {
+              if (own(g.kinds, name) && choiceKinds.has(g.kinds[name])) kinds[name] = g.kinds[name];
+            }
+          }
+          return { name: g.name, now: validName(g.now) ? g.now : null, choices, kinds };
         });
       }
       case 'status': {
@@ -92,6 +113,42 @@
       case 'core-version':
         if (!version(data.version)) throw fail('malformed');
         return version(data.version);
+      case 'core-check': {
+        const { current, channel, official, status } = data;
+        const unread = current === '' && channel === 'unknown' && official === null && status === 'unavailable';
+        const knownUpdate = channel === 'stable' ||
+          (channel === 'alpha' && typeof official === 'string' && /^alpha-[a-f0-9]{7}$/.test(official));
+        if ((!version(current) && !unread) || !['stable','alpha','unknown'].includes(channel) ||
+            (official !== null && !version(official)) || typeof status !== 'string' || !own(coreMessages,status) ||
+            (status === 'update_available' && (!knownUpdate || !official || current === official)))
+          throw fail('malformed');
+        return { current, channel, official, status };
+      }
+      case 'rules': {
+        if (!Array.isArray(data.rules)) throw fail('malformed');
+        const seen = new Set();
+        return data.rules.map(rule => {
+          if (!object(rule) || !validName(rule.name) || seen.has(rule.name) ||
+              typeof rule.updatedAt !== 'string' || !/^[0-9T:+.Z-]{1,48}$/.test(rule.updatedAt) ||
+              !Number.isSafeInteger(rule.ruleCount) || rule.ruleCount < 0 ||
+              typeof rule.updatable !== 'boolean') throw fail('malformed');
+          seen.add(rule.name);
+          return { name:rule.name, updatedAt:rule.updatedAt, ruleCount:rule.ruleCount, updatable:rule.updatable };
+        });
+      }
+      case 'update-rules': {
+        const seen = new Set();
+        const result = {};
+        for (const kind of Object.keys(ruleOutcomes)) {
+          if (!Array.isArray(data[kind])) throw fail('malformed');
+          result[kind] = data[kind].map(name => {
+            if (!validName(name) || seen.has(name)) throw fail('malformed');
+            seen.add(name);
+            return name;
+          });
+        }
+        return result;
+      }
       case 'measure':
         if (!Number.isInteger(data.delay) || data.delay < 1 || data.delay > 60000) throw fail('malformed');
         return data.delay;
@@ -149,8 +206,11 @@
   }
 
   function readError(op, err) {
-    const subject = op === 'status' ? '运行状态' : '策略组';
-    const retry = '请点右上角「刷新」重读。';
+    const subject = {
+      status:'运行状态', groups:'策略组', rules:'规则集状态', 'core-check':'官方版本'
+    }[op];
+    const retry = op === 'rules' ? '请稍后从管理页重读。' :
+      op === 'core-check' ? '请稍后手动检查。' : '请点右上角「刷新」重读。';
     switch (err && err.code) {
       case 'timeout': return '读取' + subject + '超时。' + retry;
       case 'network': return '未能连接面板接口，没读到' + subject + '。' + retry;
@@ -163,15 +223,19 @@
   // Ask the same authoritative group list before writes and once after all writes;
   // an ambiguous transport error is never reported as either success or failure
   // without observing the final setting.
-  async function applySelected(api, node, selection, step = () => {}) {
+  async function applySelected(api, node, selection, step = () => {}, nodesOnly = false) {
     if (!validName(node) || !Array.isArray(selection) ||
         !selection.every(validName) || selection.length === 0) throw fail('invalid');
     const list = await api('groups');
     const allowed = new Map(list.map(g => [g.name, g]));
+    const knownGroups = new Set(allowed.keys());
     const outcome = [];
     for (const name of new Set(selection)) {
       const g = allowed.get(name);
-      if (!g || !g.choices.includes(node)) { outcome.push({ name, result: 'unavailable' }); continue; }
+      if (!g || !g.choices.includes(node) || (nodesOnly && choiceKind(g,node,knownGroups) !== 'node')) {
+        outcome.push({ name, result: 'unavailable' });
+        continue;
+      }
       if (g.now === node) { outcome.push({ name, result: 'unchanged' }); continue; }
       step(name);
       let error = null, notSaved = false;
@@ -214,11 +278,23 @@
     return observed;
   }
 
+  function choiceKind(group, name, knownGroups) {
+    if (builtInActions.has(name)) return 'action';
+    if (knownGroups.has(name)) return 'group';
+    if (group.kinds && own(group.kinds, name) && choiceKinds.has(group.kinds[name]))
+      return group.kinds[name];
+    // Older CGI did not classify choices. Keep choices in the group picker
+    // but never guess a physical node for the shared pool or latency probe.
+    return 'unknown';
+  }
+
   function poolFor(groups, target) {
     const pool = new Map();
+    const knownGroups = new Set(groups.map(g => g.name));
     const included = target == null ? groups : groups.filter(g => g.name === target);
     for (const g of included) {
       for (const name of g.choices) {
+        if (choiceKind(g, name, knownGroups) !== 'node') continue;
         if (!pool.has(name)) pool.set(name, { name, groups: [], using: [] });
         const node = pool.get(name);
         node.groups.push(g.name);
@@ -228,22 +304,31 @@
     return [...pool.values()];
   }
 
-  async function measurePool(api, nodes, step = () => {}, interval = 200) {
-    let total = 0;
-    let passed = 0;
+  async function measurePool(api, nodes, step = () => {}) {
+    // A slow probe cannot stop the other workers from sharing their results.
+    const seen = new Set();
+    const jobs = [];
     for (const node of nodes) {
-      if (!node.groups.length) continue;
       const group = node.using[0] || node.groups[0];
-      if (total && interval > 0) await new Promise(r => setTimeout(r, interval));
-      total++;
-      step(node.name, { waiting: true });
-      let delay = null;
-      let error = null;
-      try { delay = await api('measure', { group, node: node.name }); passed++; }
-      catch (err) { error = err.code || 'network'; }
-      step(node.name, { delay, error });
+      if (!group || seen.has(node.name)) continue;
+      seen.add(node.name);
+      jobs.push({ group, node: node.name });
     }
-    return { total, passed };
+    let next = 0;
+    let passed = 0;
+    async function worker() {
+      while (next < jobs.length) {
+        const item = jobs[next++];
+        step(item.node, { waiting: true });
+        let delay = null;
+        let error = null;
+        try { delay = await api('measure', item); passed++; }
+        catch (err) { error = err?.code || 'network'; }
+        step(item.node, { delay, error });
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, worker));
+    return { total: jobs.length, passed };
   }
 
   function bootFailure(doc, win, message) {
@@ -268,7 +353,7 @@
     if (win.top !== win.self) return null;
     const $ = id => doc.getElementById(id);
     const required = [
-      'overview','pool','manage','groups','nodes','filter','target','measure',
+      'overview','pool','manage','groups','nodes','measure',
       'actual-mode','mode-hint','sync-time','dialog','sheet-title','sheet-note',
       'sheet-content','sheet-actions','close','toast','reload','run-state','panel-error'
     ];
@@ -289,10 +374,11 @@
     const tabs = [...doc.querySelectorAll('[data-tab]')];
     const actions = [...doc.querySelectorAll('[data-action]')];
     const dialog = $('dialog');
-    let status = null, groups = [], tab = 'overview', target = null;
+    let status = null, groups = [], tab = 'overview';
     let currentMode = null, modeWritable = false, groupReady = false, busy = false, timer;
     let readIssue = null;
-    let results = new Map();
+    const results = new Map();
+    const latencyLabels = new Map();
 
     function el(type, css, str) {
       const n = doc.createElement(type);
@@ -332,9 +418,13 @@
       // Unknown mode is not an assumption of rule mode: show what the API returned.
       return groups.filter(g => g.name !== 'GLOBAL' || currentMode == null || currentMode === 'global');
     }
-    function filteredPool() {
-      const q = $('filter').value.trim().toLocaleLowerCase();
-      return poolFor(visibleGroups(), target).filter(n => n.name.toLocaleLowerCase().includes(q));
+    function delayText(v) {
+      return v?.waiting ? '测试中…' : v?.delay != null ? v.delay + ' ms' : v?.error ? '未测得' : '';
+    }
+    function recordDelay(name, value) {
+      results.set(name, value);
+      const label = latencyLabels.get(name);
+      if (label) label.textContent = delayText(value);
     }
     function empty(list, text) {
       const item = el('li');
@@ -359,18 +449,12 @@
       }
       set('sync-time', status?.applied ? '当前配置应用时间 · ' + fmtTime(status.applied) : '当前配置应用时间未确认');
       const shown = visibleGroups();
-      if (target && !shown.some(g => g.name === target)) target = null;
       set('group-count', groupReady ? shown.length + ' 个可见策略组' : '策略组未确认');
       set('node-count', groupReady ? poolFor(shown, null).length + ' 个节点' : '节点未确认');
       $('groups').replaceChildren();
       for (const g of shown) {
-        const row = el('li'), b = button('row', undefined, () => {
-          if (busy || !groupReady) return;
-          target = g.name;
-          $('filter').value = '';
-          navigate('pool');
-          render();
-        });
+        const row = el('li'), b = button('row', undefined, () => showGroupPicker(g.name));
+        b.setAttribute('aria-haspopup', 'dialog');
         const ico = el('span', 'gicon');
         ico.append(icon(groupIcon(g.name)));
         const title = el('span');
@@ -383,37 +467,29 @@
         $('groups').append(row);
       }
       if (shown.length === 0) empty($('groups'), !groupReady ? '未读到策略组。' : '没有可手动切换的策略组。');
-      $('target').replaceChildren();
-      $('target').hidden = target === null;
-      if (target) $('target').append(el('span', '', '正在为「' + target + '」选节点'),
-        button('', '取消目标', () => { target = null; render(); }));
       $('nodes').replaceChildren();
-      const candidates = filteredPool();
+      latencyLabels.clear();
+      const candidates = poolFor(shown, null);
       $('measure').disabled = busy || !groupReady || !candidates.length;
       for (const data of candidates) {
         const item = el('li'), b = button('row', undefined, () => selectNode(data.name));
         b.disabled = busy || !groupReady;
-        if (target && data.using.includes(target)) b.classList.add('selected');
         const body = el('span');
         body.append(el('strong', '', data.name), el('span','detail',
           data.using.join(' · ') || '未被当前显示的策略组选用'));
-        const v = results.get(data.name);
-        b.append(body, el('span', 'value',
-          v?.waiting ? '测试中…' : v?.delay != null ? v.delay + ' ms' : v?.error ? '未测得' : ''),
-          icon('chev', 'chev'));
+        const latency = el('span', 'value', delayText(results.get(data.name)));
+        latencyLabels.set(data.name, latency);
+        b.append(body, latency, icon('chev', 'chev'));
         item.append(b);
         $('nodes').append(item);
       }
-      if (candidates.length === 0) empty($('nodes'), !groupReady ? '未读到节点。' : '没有匹配的节点。');
+      if (candidates.length === 0) empty($('nodes'), !groupReady ? '未读到节点。' : shown.length ?
+        '未读到明确标为节点的选项。可在首页按策略组选择。' : '没有可手动切换的节点。');
       for (const b of actions) {
         switch (b.dataset.action) {
           case 'sync': b.disabled = busy || !status?.slot; break;
           case 'rollback': b.disabled = busy || status?.rollback !== true; break;
-          case 'rules':
-            b.disabled = true;
-            b.title = '当前 API 没有独立的规则集更新接口';
-            set('rules-time','当前接口不支持单独刷新规则');
-            break;
+          case 'rules': b.disabled = busy || status?.running !== true; break;
           case 'core':
           case 'status': b.disabled = busy; break;
         }
@@ -489,17 +565,39 @@
       catch (err) { note(errors[err?.code] || errors.failed, true); }
       finally { busy = false; render(); }
     }
+    function showGroupPicker(name) {
+      if (busy || !groupReady) return;
+      const group = visibleGroups().find(g => g.name === name);
+      if (!group) return;
+      const list = el('ul', 'list');
+      const knownGroups = new Set(groups.map(g => g.name));
+      for (const node of group.choices) {
+        const row = el('li');
+        const pick = button('row', undefined, () => {
+          if (busy || !groupReady || !dialog.open) return;
+          closeSheet();
+          if (node !== group.now) changeSelection(node, [name]);
+        });
+        pick.append(el('strong', '', node));
+        const kind = choiceKind(group, node, knownGroups);
+        const current = node === group.now;
+        if (current) {
+          pick.classList.add('selected');
+          pick.setAttribute('aria-current', 'true');
+        }
+        const annotation = [current ? '当前使用' : '', {
+          group:'跟随策略组', action:'内置动作', unknown:'类别未确认'
+        }[kind]].filter(Boolean).join(' · ');
+        if (annotation) pick.append(el('span', 'value', annotation));
+        row.append(pick);
+        list.append(row);
+      }
+      sheet(name, '只切换这个策略组。', [list], [button('button', '取消', () => closeSheet())]);
+    }
     function selectNode(name) {
       if (busy || !groupReady) return;
-      const list = visibleGroups().filter(g => g.choices.includes(name));
-      if (target) {
-        const g = list.find(x => x.name === target);
-        if (!g || g.now === name) { note(g ? '该策略组已在用这个节点。' : '这个策略组已不能使用该节点。'); return; }
-        // The target banner already scopes this tap to one group. Batch or
-        // whole-router changes still require the separate explicit action.
-        changeSelection(name, [g.name]);
-        return;
-      }
+      const knownGroups = new Set(groups.map(g => g.name));
+      const list = visibleGroups().filter(g => g.choices.includes(name) && choiceKind(g,name,knownGroups) === 'node');
       if (!list.length) return;
       const box = el('div','list');
       const checks = [];
@@ -507,7 +605,7 @@
         const selected = checks.filter(x => !x.disabled && x.checked).map(x => x.value);
         if (!selected.length) return;
         closeSheet();
-        changeSelection(name,selected);
+        changeSelection(name,selected,true);
       });
       doIt.disabled = true;
       for (const g of list) {
@@ -525,9 +623,9 @@
       sheet(name,'只切换勾选的组，不会默认勾选 AI 或其他策略组。',[box],
         [button('button','取消', () => closeSheet()),doIt]);
     }
-    function changeSelection(node, names) {
+    function changeSelection(node, names, nodesOnly = false) {
       return task('正在逐组切换并核对…', async () => {
-        const r = await applySelected(api,node,names,name => note('正在核对「' + name + '」…',false,true));
+        const r = await applySelected(api,node,names,name => note('正在核对「' + name + '」…',false,true),nodesOnly);
         groups = r.groups || groups;
         groupReady = r.groups !== null;
         const confirmed = r.outcome.filter(x => x.result === 'confirmed').length;
@@ -535,7 +633,6 @@
         const notSaved = r.outcome.filter(x => x.result === 'confirmed' && x.notSaved).map(x => x.name);
         const skipped = r.outcome.filter(x => x.result === 'unavailable').map(x => x.name);
         const pending = r.outcome.filter(x => ['not-selected','unknown'].includes(x.result)).map(x => x.name);
-        if (target && confirmed && pending.length === 0) { target = null; navigate('overview'); }
         let message = '已确认切换 ' + confirmed + ' 组。';
         if (same) message += ' ' + same + ' 组本来就在用。';
         if (notSaved.length) message += ' ' + notSaved.join('、') + ' 已切换，但未保存到重启后的选择。';
@@ -545,21 +642,14 @@
         note(message,!groupReady || pending.length > 0 || skipped.length > 0 || notSaved.length > 0);
       });
     }
-    $('filter').oninput = render;
-    $('measure').onclick = () => task('开始逐个测延迟，不切换节点…', async () => {
-      const measured = await measurePool(api,filteredPool(),(name,value) => {
-        results.set(name,value);
-        render();
-      });
+    $('measure').onclick = () => task('正在测延迟，同时最多 3 个节点，不切换节点…', async () => {
+      const nodes = poolFor(visibleGroups(), null);
+      for (const node of nodes) recordDelay(node.name,null);
+      const measured = await measurePool(api,nodes,recordDelay);
       note('已测 ' + measured.total + ' 个节点，' + measured.passed + ' 个返回延迟。' +
         (measured.total !== measured.passed ? ' 未测得不等于不可用。' : ''));
     });
-    for (const b of tabs) b.onclick = () => {
-      target = null;
-      $('filter').value = '';
-      navigate(b.dataset.tab);
-      render();
-    };
+    for (const b of tabs) b.onclick = () => { navigate(b.dataset.tab); render(); };
     for (const b of modes) b.onclick = () => {
       const wanted = modeName(b.dataset.mode);
       if (busy || !modeWritable || !wanted || wanted === currentMode) return;
@@ -585,11 +675,99 @@
         let issue = null, coreVersion = null;
         if (core) {
           try { coreVersion = await api('core-version'); } catch (err) { issue = err; }
+          if (coreVersion) set('core-note', '当前 ' + coreVersion + ' · 可检查新版');
         } else issue = await reload();
         sheet(core ? 'Mihomo 内核' : '运行状态',
           core ? '只读检查，不下载、不升级。' : '只显示后端实际返回的状态，不推测回退原因。',
-          statusDetails(core,coreVersion));
+          statusDetails(core,coreVersion), core ?
+            [button('button primary','检查新版',checkCore)] : []);
         note(issue ? (core ? '未读到内核版本，请检查当前接口。' : issue) : '', Boolean(issue));
+      });
+    }
+    function checkCore() {
+      return task('正在查询官方版本…', async () => {
+        sheet('Mihomo 内核', '正在核对官方版本。只查询，不升级。');
+        try {
+          const info = await api('core-check');
+          if (info.current) set('core-note', '当前 ' + info.current +
+            (info.status === 'update_available' ? ' · 已确认有新版' : ' · 可检查新版'));
+          const lines = [
+            '当前版本：' + (info.current || '未读到'),
+            '官方版本：' + (info.official || '未读到'),
+            info.channel === 'alpha' && info.status === 'update_available' ?
+              '官方 Alpha 提交较新（仅查看）' : coreMessages[info.status]
+          ];
+          sheet('Mihomo 内核', '只查询，不下载内核、不升级。',
+            lines.map(line=>el('p','detail',line)));
+          note('');
+        } catch (err) {
+          const issue = readError('core-check', err);
+          sheet('Mihomo 内核', issue);
+          note(issue,true);
+        }
+      });
+    }
+    async function readRules() {
+      const rules = await api('rules');
+      set('rules-time', rules.length + ' 个规则集，' + rules.filter(rule=>rule.updatable).length + ' 个可独立更新');
+      return rules;
+    }
+    function ruleDetails(rules) {
+      if (!rules.length) return [el('p','detail','当前没有报告规则集。')];
+      const list = el('ul','list');
+      for (const rule of rules) {
+        const updatedAt = /^\d{4}-\d\d-\d\dT/.test(rule.updatedAt) ? Date.parse(rule.updatedAt) / 1000 : 0;
+        const row = el('li');
+        const title = el('p','');
+        title.append(el('strong','',rule.name));
+        row.append(title, el('p','detail',rule.ruleCount + ' 条规则 · ' +
+          (rule.updatable ? '可独立更新' : '不会更新') + ' · 更新时间：' +
+          fmtTime(Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : null)));
+        list.append(row);
+      }
+      return [list];
+    }
+    function showRules() {
+      return task('正在读取规则集…', async () => {
+        try {
+          const rules = await readRules();
+          const update = button('button primary','立即更新',() => {
+            if (busy || !dialog.open) return;
+            updateRules();
+          });
+          update.disabled = !rules.some(rule=>rule.updatable);
+          sheet('规则集', '只刷新当前支持的规则，不重新同步配置，也不切换服务。', ruleDetails(rules), [update]);
+          note('');
+        } catch (err) {
+          const issue = readError('rules', err);
+          sheet('规则集', issue);
+          note(issue,true);
+        }
+      });
+    }
+    function updateRules() {
+      return task('正在更新规则集，请保持页面打开…', async () => {
+        let result;
+        try { result = await api('update-rules'); }
+        catch (err) {
+          const issue = errors[err?.code] || errors.failed;
+          sheet('规则集更新结果', '没有确认这次更新的结果。请先读规则集状态，不要立即重试。',
+            [el('p','detail',issue)]);
+          note(issue,true);
+          return;
+        }
+        const summary = Object.entries(ruleOutcomes).map(([key,label]) =>
+          label + ' ' + result[key].length + ' 项');
+        const details = Object.entries(ruleOutcomes).map(([key,label]) =>
+          el('p','detail',label + ' ' + result[key].length + ' 项' +
+            (result[key].length ? '：' + result[key].join('、') : '')));
+        try {
+          const rules = await readRules(); // Status read only, never reissue the update.
+          details.push(...ruleDetails(rules));
+        } catch (err) { details.push(el('p','detail',readError('rules',err))); }
+        sheet('规则集更新结果', result.uncertain.length ? '有未确认的结果，不会自动重试。' :
+          '只更新规则集，未重新同步配置。', details);
+        note(summary.join('，') + '。',Boolean(result.failed.length || result.uncertain.length));
       });
     }
     function syncOrRollback(op, item) {
@@ -613,6 +791,7 @@
       switch (b.dataset.action) {
         case 'status': showStatus(false); break;
         case 'core': showStatus(true); break;
+        case 'rules': showRules(); break;
         case 'sync': confirm('同步配置？','从已保存的地址下载并校验。配置变化时可能短暂中断代理。','确认同步',() => syncOrRollback('refresh')); break;
         case 'rollback': confirm('恢复上一版？','会恢复已保存的上一版配置和对应链接。','确认恢复',() => syncOrRollback('rollback')); break;
       }

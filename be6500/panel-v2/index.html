@@ -24,16 +24,16 @@
 <div class="section-head"><h2>策略组</h2><small id="group-count">点一行即可换节点</small></div><ul class="list" id="groups"></ul>
 
 </section>
-<section id="pool" hidden><h1 class="title">节点</h1><p class="lede">同一个节点只列一次。选节点后，只切换你勾选的组。<span id="node-count"></span></p><input type="search" class="search" id="filter" placeholder="搜索城市或节点" aria-label="搜索节点">
-<div id="target" class="target" hidden></div><div class="section-head"><h2>全部节点</h2><button class="button" id="measure" type="button">测一次延迟</button></div><ul class="list" id="nodes"></ul><p class="hint">延迟只在你点测速时读取，不在后台一直刷。</p></section>
+<section id="pool" hidden><h1 class="title">节点</h1><p class="lede">同一个节点只列一次。选节点后，只切换你勾选的组。<span id="node-count"></span></p>
+<div class="section-head"><h2>全部节点</h2><button class="button" id="measure" type="button">测一次延迟</button></div><ul class="list" id="nodes"></ul><p class="hint">延迟只在你点测速时读取，不在后台一直刷。</p></section>
 <section id="manage" hidden><h1 class="title">管理</h1><p class="lede">平时不改地址。服务器上改好后，直接同步同一个配置来源。</p>
 <div class="section-head"><h2>配置</h2><small>固定自托管来源</small></div><ul class="list">
 <li><button type="button" class="row" data-action="sync"><span><strong>同步配置</strong><span class="detail" id="sync-time">暂无同步记录</span></span><span class="value">沿用原地址</span></button></li>
 <li><button type="button" class="row" data-action="rollback"><span><strong>恢复上一版</strong><span class="detail">只有更新异常时才用</span></span></button></li>
 <li><button type="button" class="row" data-action="status"><span><strong>运行与回退记录</strong><span class="detail">看当前运行版本，以及上次为何回退</span></span></button></li></ul>
 <div class="section-head"><h2>维护</h2><small>低频操作</small></div><ul class="list">
-<li><div class="rule-note"><span><strong>规则集</strong><span class="detail" id="rules-time">沿用配置的更新策略，尚未接入手动刷新。</span></span><span class="unavailable-label">随配置管理</span></div></li>
-<li><button type="button" class="row" data-action="core"><span><strong>Mihomo 内核</strong><span class="detail">共享原版内核 · 不直接替换</span></span><span class="value">查看版本</span></button></li></ul>
+<li><button type="button" class="row" data-action="rules"><span><strong>更新规则集</strong><span class="detail" id="rules-time">只刷新当前配置的 HTTP MRS 规则</span></span></button></li>
+<li><button type="button" class="row" data-action="core"><span><strong>Mihomo 内核</strong><span class="detail" id="core-note">查看当前版本或检查新版，不升级</span></span><span class="value">查看</span></button></li></ul>
 <details class="advance"><summary>高级设置</summary><p>服务器内容变化，直接用上面的「同步配置」。只有来源变了才替换地址；当前链接不会显示。</p><div class="advanced-input"><label for="subscription-url">新的 HTTPS 配置地址</label><input class="search" id="subscription-url" type="password" inputmode="url" autocomplete="off" spellcheck="false"><button class="button" type="button" id="subscription-apply" disabled>替换配置地址</button></div></details>
 </section>
 </main>

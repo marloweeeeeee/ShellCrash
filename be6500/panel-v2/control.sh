@@ -1,7 +1,7 @@
 # Appended only to the separately versioned permanent v2 menu.
 permanent_panel_control() (
     case "$1" in
-        mode|set-mode|core-version) ;;
+        mode|set-mode|core-version|rules|update-rules) ;;
         *) exit 2 ;;
     esac
     # Reuse the established mount and lifecycle lock. Do not ever issue a
@@ -12,7 +12,20 @@ permanent_panel_control() (
 permanent_panel_controller() (
     method=$1 resource=$2
     shift 2
-    case "$method:$resource" in GET:configs|GET:version|PATCH:configs) ;; *) exit 1 ;; esac
+    max_time=2
+    case "$method:$resource" in
+        GET:configs|GET:version|GET:providers/rules|PATCH:configs) set -- -f "$@" ;;
+        PUT:providers/rules/*)
+            [ "$#" -eq 0 ] || exit 1
+            key=${resource#providers/rules/}
+            case "$key" in ''|.|..|*[!a-zA-Z0-9._~%-]*) exit 1 ;; esac
+            printf '%s\n' "$key" | grep -Eq '^([A-Za-z0-9._~-]|%[0-9A-F]{2})+$' || exit 1
+            max_time=25
+            # Upstream reports 204, even when data did not change. Only
+            # the status is needed; a core error body may include its URL.
+            set -- --output /dev/null --write-out '%{http_code}' ;;
+        *) exit 1 ;;
+    esac
     port=${db_port:-}
     case "$port" in ''|0*|*[!0-9]*) exit 1 ;; esac
     [ "${#port}" -le 5 ] && [ "$port" -le 65535 ] || exit 1
@@ -25,9 +38,45 @@ permanent_panel_controller() (
     # argv, emit response into a log, or persist the controller payload.
     {
         if [ -n "$token" ]; then printf 'Authorization: Bearer %s\n' "$token"; fi
-    } | curl -q -fsS --proto '=http' --noproxy '*' --connect-timeout 1 \
-        --max-time 2 --max-filesize 262144 -H @- -X "$method" "$@" \
+    } | curl -q -sS --proto '=http' --noproxy '*' --connect-timeout 1 \
+        --max-time "$max_time" --max-filesize 262144 -H @- -X "$method" "$@" \
         "http://127.0.0.1:$port/$resource" 2>/dev/null
+)
+
+permanent_panel_update_rules() (
+    plan=$(panel_read providers/rules rules-plan) || exit 1
+    started=$(direct_now) || exit 1
+    deadline=$((started + 75))
+    tries=0 uncertain=no report=
+    while IFS=' ' read -r eligible encoded extra; do
+        [ -n "$eligible" ] || continue
+        [ -z "$extra" ] && [ -n "$encoded" ] || exit 1
+        case "$eligible" in yes|no) ;; *) exit 1 ;; esac
+        status=skipped
+        if [ "$eligible" = yes ] && [ "$uncertain" = no ] && [ "$tries" -lt 16 ]; then
+            now=$(direct_now) || exit 1
+            # Give the core's 20-second HTTP vehicle a full request window.
+            if [ "$((now + 25))" -le "$deadline" ]; then
+                tries=$((tries + 1))
+                if code=$(permanent_panel_controller PUT "providers/rules/$encoded"); then
+                    case "$code" in
+                        204) status=updated ;;
+                        503) status=failed ;;
+                        *) status=uncertain; uncertain=yes ;;
+                    esac
+                else
+                    # The core does not use the client request context for
+                    # Update(): a timeout may still apply. Never retry it.
+                    status=uncertain; uncertain=yes
+                fi
+            fi
+        fi
+        report="${report}${status} ${encoded}
+"
+    done <<PLAN
+$plan
+PLAN
+    printf '%s' "$report" | lua "$helper" rules-report 2>/dev/null
 )
 
 permanent_panel_control_locked() (
@@ -40,6 +89,8 @@ permanent_panel_control_locked() (
     case "$1" in
         mode) panel_read configs mode ;;
         core-version) panel_read version version ;;
+        rules) panel_read providers/rules rules ;;
+        update-rules) permanent_panel_update_rules ;;
         set-mode)
             IFS= read -r desired || exit 1
             case "$desired" in rule|direct|global) ;; *) exit 1 ;; esac

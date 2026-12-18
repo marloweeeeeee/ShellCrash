@@ -22,7 +22,7 @@ case "$QUERY_STRING" in
         IFS= read -r group && IFS= read -r node || bad
         [ -n "$group" ] && [ -n "$node" ] || bad
         [ "$(printf '%s\n%s\n' "$group" "$node" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad ;;
-    groups|status|refresh|rollback|mode|core-version) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
+    groups|status|refresh|rollback|mode|core-version|core-check|rules|update-rules) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
     set-mode)
         IFS= read -r desired || bad
         case "$desired" in rule|direct|global) ;; *) bad ;; esac
@@ -77,6 +77,21 @@ case "$QUERY_STRING" in
                 [ "${#version}" -le 128 ] || reply '503 Service Unavailable' '{"error":"core_version"}'
                 reply '200 OK' "$result" ;;
             *) reply '503 Service Unavailable' '{"error":"core_version"}' ;;
+        esac ;;
+    core-check)
+        result=$(run core-check) || reply '503 Service Unavailable' '{"error":"core_version"}'
+        [ "${#result}" -le 400 ] || reply '503 Service Unavailable' '{"error":"core_version"}'
+        printf '%s\n' "$result" | LC_ALL=C grep -Eq '^\{"current":"[a-zA-Z0-9._+ -]{0,128}","channel":"(stable|alpha|unknown)","official":(null|"[a-zA-Z0-9._+ -]{1,128}"),"status":"(update_available|up_to_date|ahead|alpha_different|unavailable|unrecognized)"\}$' ||
+            reply '503 Service Unavailable' '{"error":"core_version"}'
+        reply '200 OK' "$result" ;;
+    rules|update-rules)
+        result=$(run "$QUERY_STRING") ||
+            reply '503 Service Unavailable' '{"error":"rules"}'
+        case "$QUERY_STRING:$result" in
+            'rules:{"rules":['*']}') reply '200 OK' "$result" ;;
+            'update-rules:{"updated":['*'],"failed":['*'],"skipped":['*'],"uncertain":['*']}')
+                reply '200 OK' "$result" ;;
+            *) reply '503 Service Unavailable' '{"error":"rules"}' ;;
         esac ;;
     groups|select|measure)
         result=$(printf '%s\n%s\n' "$group" "$node" | run "$QUERY_STRING") ||

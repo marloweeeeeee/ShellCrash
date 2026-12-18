@@ -16,6 +16,7 @@ SECRET = "not-a-real-controller-credential"
 CURL = r'''
 import json, os, sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 d = Path(os.environ["SC_TEST_DIR"])
 argv = sys.argv[1:]
 assert all(os.environ["SC_SECRET"] not in v for v in argv)
@@ -25,8 +26,31 @@ assert argv[argv.index("--proto")+1] == "=http" and "-L" not in argv
 assert argv[argv.index("-H")+1] == "@-"
 method = argv[argv.index("-X")+1]
 url = argv[-1]
-assert url in ["http://127.0.0.1:9999/configs", "http://127.0.0.1:9999/version"]
-with (d/"calls").open("a") as f: f.write(method+" "+url.rsplit("/",1)[-1]+"\n")
+parts = urlsplit(url)
+assert parts.scheme == "http" and parts.netloc == "127.0.0.1:9999" and not parts.query and not parts.fragment
+resource = parts.path[1:]
+if resource.startswith("providers/rules"):
+    with (d/"calls").open("a") as f: f.write(method+" "+resource+"\n")
+    providers = json.loads((d/"providers").read_text())
+    if method == "GET":
+        assert resource == "providers/rules"
+        print(json.dumps({"providers":providers}))
+        sys.exit(0)
+    assert method == "PUT" and "--data-binary" not in argv and "-f" not in argv
+    assert argv[argv.index("--output")+1] == "/dev/null"
+    assert argv[argv.index("--write-out")+1] == "%{http_code}"
+    assert argv[argv.index("--max-time")+1] == "25"
+    assert resource.startswith("providers/rules/")
+    tail = resource[len("providers/rules/"):]
+    assert "/" not in tail
+    provider = providers[unquote(tail)]
+    assert provider["vehicleType"] == "HTTP" and provider["format"] == "MrsRule"
+    if provider.get("mock_status") == "timeout":
+        sys.exit(28)
+    print(provider.get("mock_status", 204), end="")
+    sys.exit(0)
+assert resource in ("configs", "version")
+with (d/"calls").open("a") as f: f.write(method+" "+resource+"\n")
 state = d/"current"
 scenario = os.environ.get("SC_SCENARIO")
 if method == "PATCH":
@@ -70,6 +94,14 @@ set -eu
 CRASHDIR=$SC_TEST_DIR
 db_port=$SC_PORT
 secret=$SC_SECRET
+direct_now() {
+    if [ "${SC_BUDGET:-}" = low ] && [ -f "$SC_TEST_DIR/clock" ]; then
+        echo 151
+    else
+        : > "$SC_TEST_DIR/clock"
+        echo 100
+    fi
+}
 permanent_with_lock() {
     printf 'lock\\n' >> "$SC_TEST_DIR/lock"
     [ "$SC_LOCK" = yes ] || return 1
@@ -128,6 +160,72 @@ permanent_panel_control "$2"
         self.assertNotEqual(self.run_control("mode").returncode,0)
         self.assertEqual(self.calls(),[])
 
+    def fixture_providers(self, providers):
+        fields = {"ruleCount":123,"updatedAt":"2026-01-02T03:04:05.123+08:00",
+                  "type":"Rule","vehicleType":"HTTP","format":"MrsRule",
+                  "url":"https://fixture.invalid/not-for-output", "payload":[SECRET]}
+        (self.dir/"providers").write_text(json.dumps(dict(
+            (name, dict(fields, name=name, **override))
+            for name,override in providers.items())))
+
+    def test_rules_inventory_exact_fields_and_update_eligibility(self):
+        self.fixture_providers({"HTTP mrs":{}, "file":{"vehicleType":"File"},
+                                "yaml":{"format":"YamlRule"}, "inline":{"vehicleType":"Inline"}})
+        result=self.run_control("rules")
+        self.assertEqual(result.returncode,0,result.stderr)
+        out=json.loads(result.stdout)["rules"]
+        self.assertEqual({v["name"] for v in out if v["updatable"]},{"HTTP mrs"})
+        for item in out:
+            self.assertEqual(set(item),{"name","ruleCount","updatedAt","updatable"})
+        self.assertNotIn("fixture.invalid",result.stdout)
+        self.assertEqual(self.calls(),["GET providers/rules"])
+
+    def test_batch_keeps_503_failed_continues_and_stops_on_timeout(self):
+        self.fixture_providers({"01组 /?%":{}, "02 failure":{"mock_status":503},
+                                "03 ok":{}, "04 timeout":{"mock_status":"timeout"},
+                                "05 not tried":{}, "06 file":{"vehicleType":"File"},
+                                "07 text":{"format":"TextRule"}})
+        result=self.run_control("update-rules")
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(result.stdout),{"updated":["01组 /?%","03 ok"],
+            "failed":["02 failure"],"uncertain":["04 timeout"],
+            "skipped":["05 not tried","06 file","07 text"]})
+        self.assertEqual(self.calls(),["GET providers/rules",
+            "PUT providers/rules/01%E7%BB%84%20%2F%3F%25", "PUT providers/rules/02%20failure",
+            "PUT providers/rules/03%20ok", "PUT providers/rules/04%20timeout"])
+
+    def test_unexpected_200_not_a_success_and_no_retry(self):
+        self.fixture_providers({"A":{"mock_status":200}, "B":{}})
+        r=self.run_control("update-rules")
+        self.assertEqual(json.loads(r.stdout),{"updated":[],"failed":[],"uncertain":["A"],"skipped":["B"]})
+        self.assertEqual(self.calls(),["GET providers/rules","PUT providers/rules/A"])
+
+    def test_rule_budget_limit_does_not_start_unbounded_requests(self):
+        self.fixture_providers({f"{n:02}":{} for n in range(17)})
+        r=self.run_control("update-rules")
+        self.assertEqual(json.loads(r.stdout)["skipped"], ["16"])
+        self.assertEqual(len(self.calls()),17)
+        (self.dir/"calls").unlink()
+        self.env["SC_BUDGET"]="low"
+        (self.dir/"clock").unlink()
+        r=self.run_control("update-rules")
+        self.assertEqual(len(json.loads(r.stdout)["skipped"]),17)
+        self.assertEqual(self.calls(),["GET providers/rules"])
+
+    def test_unsafe_provider_name_or_lock_rejected_without_put(self):
+        self.fixture_providers({"..":{}})
+        self.assertNotEqual(self.run_control("update-rules").returncode,0)
+        self.assertEqual(self.calls(),["GET providers/rules"])
+        self.env["SC_LOCK"]="no"
+        self.assertNotEqual(self.run_control("update-rules").returncode,0)
+        self.assertEqual(self.calls(),["GET providers/rules"])
+
+    def test_empty_batch_has_json_arrays(self):
+        self.fixture_providers({})
+        result=self.run_control("update-rules")
+        self.assertEqual((result.returncode,json.loads(result.stdout)),
+                         (0,{"updated":[],"failed":[],"uncertain":[],"skipped":[]}))
+
 class CGI(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
@@ -144,6 +242,9 @@ case "$2" in
     set-mode) IFS= read -r m || exit 2; printf '{"mode":"%s"}\\n' "$m" ;;
     mode) echo '{"mode":"rule"}' ;;
     core-version) echo '{"version":"v1.19.17"}' ;;
+    core-check) echo '{"current":"v1.19.17","channel":"stable","official":"v1.19.18","status":"update_available"}' ;;
+    rules) echo '{"rules":[]}' ;;
+    update-rules) echo '{"updated":["one"],"failed":[],"skipped":["two"],"uncertain":[]}' ;;
     select) echo '{"result":"selected_not_saved"}' ;;
     *) exit 2 ;;
 esac
@@ -161,18 +262,27 @@ esac
     def test_post_contract_and_legacy_response(self):
         self.assertEqual(self.call("mode"),(200,{"mode":"rule"}))
         self.assertEqual(self.call("core-version"),(200,{"version":"v1.19.17"}))
+        self.assertEqual(self.call("core-check"),
+                         (200,{"current":"v1.19.17","channel":"stable","official":"v1.19.18","status":"update_available"}))
         self.assertEqual(self.call("set-mode","global\n"),(200,{"mode":"global"}))
         self.assertEqual(self.call("select","a\nb\n"),(200,{"result":"selected_not_saved"}))
+        self.assertEqual(self.call("rules"),(200,{"rules":[]}))
+        self.assertEqual(self.call("update-rules"),(200,{"updated":["one"],"failed":[],"skipped":["two"],"uncertain":[]}))
 
     def test_wrong_body_and_origin_guard(self):
         for payload in ("","global","Global\n","global\n\n","global\nextra","global\0\n"):
             self.assertEqual(self.call("set-mode",payload)[0],400)
         self.assertEqual(self.call("mode","x\n")[0],400)
+        self.assertEqual(self.call("rules","x\n")[0],400)
+        self.assertEqual(self.call("update-rules","example\n")[0],400)
+        self.assertEqual(self.call("update-rules",HTTP_ORIGIN="https://foreign.invalid")[0],403)
         self.assertEqual(self.call("core-version","x\n")[0],400)
+        self.assertEqual(self.call("core-check","https://external.invalid\n")[0],400)
         self.assertEqual(self.call("set-mode","rule\n",HTTP_ORIGIN="https://foreign.invalid")[0],403)
         self.assertEqual(self.call("set-mode","rule\n",REMOTE_ADDR="10.0.0.1")[0],403)
         self.assertEqual(self.call("mode",HTTP_HOST="foreign.invalid")[0],403)
         self.assertEqual(self.call("core-version",REQUEST_METHOD="GET")[0],403)
+        self.assertEqual(self.call("core-check",HTTP_ORIGIN="https://foreign.invalid")[0],403)
         self.assertEqual(self.call("mode",CONTENT_TYPE="application/json")[0],403)
 
 if __name__ == "__main__":
