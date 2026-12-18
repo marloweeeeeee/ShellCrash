@@ -1,4 +1,5 @@
 """Run python3 be6500/test_preview.py from a checkout. No network or root required."""
+import json
 import subprocess
 import os
 import shutil
@@ -184,6 +185,8 @@ direct_select || exit 1
             for name, body in {
                 'CrashCore.raw': 'test "$1" = -t && grep -q "^mixed-port:" "$5"',
                 'start.sh': 'echo "$1" >> events; [ "$1" = start ] || exit 0; '
+                            'CRASHDIR=$PWD TMPDIR=$PWD; . ./direct.sh; direct_select boot || exit 1; '
+                            'echo "$direct_slot" >> selected; '
                             'if [ -f fail ]; then rm fail; exit 1; fi; echo ok >crash_start_time'
             }.items():
                 (root / name).write_text('#!/bin/sh\n' + body + '\n')
@@ -234,11 +237,63 @@ set_core_config
             self.assertEqual((root/'events').read_text(), 'start\n')
             (root/'fail').touch()
             run('', False)
-            self.assertEqual(active.read_text(), 'a\n')
+            self.assertEqual(active.read_text().splitlines()[:2], ['a', ''])
             self.assertEqual((root/'events').read_text(), 'start\nstart\nstop\nstart\n')
             run()
-            self.assertEqual(active.read_text(), 'b\n')
+            self.assertEqual(active.read_text().splitlines()[:2], ['b', 'a'])
             self.assertEqual((active.parent/'b/config.yaml').read_bytes(), candidate.read_bytes())
+            self.assertEqual((root/'selected').read_text().splitlines(), ['a','b','a','b'])
+            # A failed third profile must leave both committed versions intact.
+            committed = active.read_bytes()
+            candidate.write_text(PROFILE + '# rejected\n')
+            (root/'fail').touch()
+            run('https://example.org/other', False)
+            self.assertEqual(active.read_bytes(), committed)
+            self.assertEqual((active.parent/'a/config.yaml').read_text(), PROFILE)
+            self.assertEqual((root/'selected').read_text().splitlines()[-2:], ['c','b'])
+            candidate.unlink()
+            (root/'request').unlink()
+            (root/'fail').touch()
+            run('r', False)
+            self.assertEqual(active.read_bytes(), committed)
+            run('r')
+            self.assertEqual(active.read_text().splitlines()[:2], ['a','b'])
+            self.assertFalse((root/'request').exists())
+            self.assertEqual((root/'selected').read_text().splitlines()[-1], 'a')
+            candidate.write_text(PROFILE + '# final\n')
+            run('https://example.org/other')
+            self.assertEqual(active.read_text().splitlines()[:2], ['c','a'])
+            run('r')
+            run()
+            self.assertIn(url, (root/'request').read_text())
+
+    def test_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for sub in ('libs','menus','configs/direct/a','configs/direct/b'):
+                (root/sub).mkdir(parents=True)
+            for path in ('menu.sh','menus/6_core_config.sh'):
+                (root/path).write_bytes(self.files[path])
+            (root/'libs/get_config.sh').write_text('TMPDIR=$PWD BINDIR=$PWD COMMAND=mock\npidof() { return 0; }\n')
+            (root/'configs/ShellCrash.cfg').write_text('crashcore=meta')
+            def status(ok=True):
+                result=subprocess.run(SHELL+['./menu.sh','profile','status'],cwd=d,
+                                      capture_output=True, text=True, timeout=3)
+                self.assertEqual(result.returncode==0,ok,result.stderr)
+                self.assertNotIn('private',result.stdout+result.stderr)
+                return json.loads(result.stdout)
+            base=root/'configs/direct'
+            self.assertEqual(status()['slot'],'')
+            for slot in ('a','b'):
+                (base/slot/'config.yaml').write_text('private')
+                (base/slot/'url').write_text('https://example.org/private')
+            (base/'active').write_text('a\n')
+            self.assertFalse(status()['can_rollback'])
+            (base/'active').write_text('b\na\n123\n')
+            self.assertEqual(status(),dict(slot='b',applied_at=123,running=True,can_rollback=True))
+            (base/'active').write_text('../bad\n')
+            self.assertIn('error',status(False))
+
 
     @classmethod
     def setUpClass(cls):
