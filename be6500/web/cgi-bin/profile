@@ -1,0 +1,56 @@
+#!/bin/sh
+# Only accessible over the loopback-only trial server. No query-string secrets.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+reply() {
+    printf 'Status: %s\r\nContent-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\r\n%s\n' "$1" "$2"
+    exit 0
+}
+deny() { reply '403 Forbidden' '{"error":"forbidden"}'; }
+bad() { reply '400 Bad Request' '{"error":"invalid"}'; }
+[ "$REMOTE_ADDR" = 127.0.0.1 ] && [ "$HTTP_HOST" = 127.0.0.1:9998 ] || deny
+[ "$REQUEST_METHOD" = POST ] && [ "$CONTENT_TYPE" = application/x-shellcrash ] || deny
+# Some uhttpd builds omit Origin. The custom content type requires cross-origin preflight.
+case "$HTTP_ORIGIN" in ''|http://127.0.0.1:9998) ;; *) deny ;; esac
+CONTENT_LENGTH=${CONTENT_LENGTH:-0}
+case "$CONTENT_LENGTH" in ''|*[!0-9]*) bad ;; esac
+[ "$CONTENT_LENGTH" -le 4096 ] || bad
+case "$QUERY_STRING" in
+    status|refresh|rollback) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
+    apply)
+        IFS= read -r link || bad
+        case "$link" in https://?*) ;; *) bad ;; esac
+        [ "$(printf '%s\n' "$link" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad ;;
+    *) bad ;;
+esac
+[ -n "$DOCUMENT_ROOT" ] && cd "$DOCUMENT_ROOT/.." || deny
+[ -f be6500.version ] && [ -f menu.sh ] || deny
+# Discard request headers before starting service scripts. Never return raw output.
+run() { env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh profile "$1" 2>/dev/null; }
+if [ "$QUERY_STRING" = status ]; then
+    result=$(run status) || reply '503 Service Unavailable' '{"error":"status"}'
+    case "$result" in '{"slot":'*'}') reply '200 OK' "$result" ;; *) reply '503 Service Unavailable' '{"error":"status"}' ;; esac
+fi
+# A service may inherit stdout. Do not keep the CGI response pipe open.
+out=$(mktemp /tmp/sc-panel.XXXXXX) || reply '503 Service Unavailable' '{"error":"storage"}'
+trap 'rm -f "$out"' EXIT
+printf '%s\n' "$link" | run "$QUERY_STRING" > "$out"
+rc=$?
+result=$(cat "$out")
+if [ "$rc" = 0 ]; then
+    case "$result" in
+        *配置未变*) reply '200 OK' '{"result":"unchanged"}' ;;
+        *) reply '200 OK' '{"result":"applied"}' ;;
+    esac
+fi
+case "$result" in
+    *原服务未能恢复*) error=restore ;;
+    *已有更新*) error=busy ;;
+    *下载失败*|*2\ MiB*) error=download ;;
+    *启动或保存失败*) error=start ;;
+    *配置保存失败*) error=storage ;;
+    *校验*|*不匹配*|*端口*|*配置文件为空*) error=validation ;;
+    *) error=failed ;;
+esac
+reply '409 Conflict' "{\"error\":\"$error\"}"
