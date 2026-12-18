@@ -9,10 +9,11 @@ reply() {
 }
 deny() { reply '403 Forbidden' '{"error":"forbidden"}'; }
 bad() { reply '400 Bad Request' '{"error":"invalid"}'; }
-[ "$REMOTE_ADDR" = 127.0.0.1 ] && [ "$HTTP_HOST" = 127.0.0.1:9998 ] || deny
+case "$REMOTE_ADDR" in 127.0.0.1|192.168.31.*) ;; *) deny ;; esac
+case "$HTTP_HOST" in 127.0.0.1:9998|192.168.31.1:9998) ;; *) deny ;; esac
 [ "$REQUEST_METHOD" = POST ] && [ "$CONTENT_TYPE" = application/x-shellcrash ] || deny
 # Some uhttpd builds omit Origin. The custom content type requires cross-origin preflight.
-case "$HTTP_ORIGIN" in ''|http://127.0.0.1:9998) ;; *) deny ;; esac
+case "$HTTP_ORIGIN" in ''|http://127.0.0.1:9998|http://192.168.31.1:9998) ;; *) deny ;; esac
 CONTENT_LENGTH=${CONTENT_LENGTH:-0}
 case "$CONTENT_LENGTH" in ''|*[!0-9]*) bad ;; esac
 [ "$CONTENT_LENGTH" -le 4096 ] || bad

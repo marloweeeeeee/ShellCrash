@@ -183,7 +183,7 @@ panel_start() {
     n=0
     while [ "$n" -lt 12 ]; do
         if [ "$(panel_class)" = owned ] && netstat -lntp 2>/dev/null | awk '
-            /LISTEN/ && $4 ~ /:9998$/ {n++; if($4=="127.0.0.1:9998" && /uhttpd/) ok++}
+            /LISTEN/ && $4 ~ /:9998$/ {n++; if(($4=="127.0.0.1:9998"||$4=="0.0.0.0:9998") && /uhttpd/) ok++}
             END {exit !(n==1&&ok==1)}
         '; then return 0; fi
         n=$((n+1)); sleep 1
