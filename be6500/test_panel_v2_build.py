@@ -1,8 +1,10 @@
 """Check the opt-in build does not change the deployed LAN runtime."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import shlex
 import subprocess
 import tarfile
 import tempfile
@@ -93,6 +95,124 @@ class PanelV2Build(unittest.TestCase):
             nested = run("select", "游戏", "默认")
             self.assertEqual(nested.returncode, 0)
             self.assertEqual(json.loads(nested.stdout.splitlines()[-1]), {"name": "默认"})
+
+
+    def test_cgi_routes_provider_members_before_generic_delay(self):
+        lua = shutil.which("lua")
+        if not lua or subprocess.run([lua, "-e", 'require("cjson")'], capture_output=True).returncode:
+            self.skipTest("Lua/cjson unavailable")
+        busybox = shutil.which("busybox")
+        shell = [busybox, "ash"] if busybox else ["/bin/sh"]
+        parent = os.getenv("SC_PANEL_BASELINE_ARCHIVE")
+        src = Path(__file__).resolve().parent
+        proxies = {
+            "🚀 默认": {"type": "Selector", "all": ["东京 + 一", "DIRECT"]},
+            "🎮 游戏": {"type": "Selector", "all": ["🚀 默认", "香港 & 二", "本地"]},
+            "东京 + 一": {"type": "Shadowsocks"},
+            "香港 & 二": {"type": "Hysteria2"},
+            "本地": {"type": "Shadowsocks"},
+            "DIRECT": {"type": "Direct"},
+        }
+        owner = {"vehicleType": "HTTP", "proxies": [{"name": "东京 + 一"}, {"name": "香港 & 二"}]}
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            archive = root / panel_v2_build.NAME
+            prior = build.OUT
+            try:
+                build.OUT = root
+                build.build(panel_v2=True)
+            finally:
+                build.OUT = prior
+
+            def install(archive, path):
+                path.mkdir()
+                with tarfile.open(archive, "r:gz") as tar:
+                    for member in ("be6500.version", "web/cgi-bin/profile", "libs/nodes.lua",
+                                   "menus/6_core_config.sh"):
+                        target = path / member
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(tar.extractfile(member).read())
+                (path / "menu.sh").write_text(f'''
+CRASHDIR=$PWD TMPDIR=$PWD db_port=9999 secret=synthetic
+. '{src / "guard.sh"}'
+. ./menus/6_core_config.sh
+lua() {{ LUA_CPATH={shlex.quote(os.getenv('LUA_CPATH', ';;'))} {shlex.quote(lua)} "$@"; }}
+curl() {{
+    IFS= read -r auth
+    [ "$auth" = 'Authorization: Bearer synthetic' ] || return 1
+    for v do last=$v; done
+    printf '%s\\n' "$last" >> received
+    case "$last" in
+        */providers/proxies) cat providers.json ;;
+        */proxies) cat proxies.json ;;
+        */providers/proxies/%E8%AE%A2%E9%98%85%20%2B/*/healthcheck\\?*)
+            case "$last" in
+                */%E4%B8%9C%E4%BA%AC%20%2B%20%E4%B8%80/healthcheck\\?*) n=41 ;;
+                */%E9%A6%99%E6%B8%AF%20%26%20%E4%BA%8C/healthcheck\\?*) n=103 ;;
+                *) return 1 ;;
+            esac
+            if [ -f timeout ]; then printf '{{"message":"synthetic timeout"}}\\n504'
+            else printf '{{"delay":%s}}\\n200' "$n"; fi ;;
+        */proxies/%E6%9C%AC%E5%9C%B0/delay\\?*) printf '{{"delay":19}}\\n200' ;;
+        */proxies/*/delay\\?*) printf '{{"message":"synthetic unavailable"}}\\n503' ;;
+        *) return 1 ;;
+    esac
+}}
+[ "$1" = profile ] || exit 1
+direct_command "$2"
+''')
+                (path / "proxies.json").write_text(json.dumps({"proxies": proxies}))
+                (path / "providers.json").write_text(json.dumps({"providers": {"订阅 +": owner,
+                    "virtual": {"vehicleType": "Compatible", "proxies": owner["proxies"]}}}))
+                return path
+
+            def request(path, group, node, status):
+                body = f"{group}\n{node}\n".encode()
+                calls = path / "received"
+                calls.write_text("")
+                proc = subprocess.run(shell + ["web/cgi-bin/profile"], cwd=path, input=body,
+                    capture_output=True, check=True, timeout=5, env=dict(os.environ,
+                        REMOTE_ADDR="192.168.31.12", HTTP_HOST="192.168.31.1:9998",
+                        HTTP_ORIGIN="http://192.168.31.1:9998", REQUEST_METHOD="POST",
+                        CONTENT_TYPE="application/x-shellcrash", CONTENT_LENGTH=str(len(body)),
+                        DOCUMENT_ROOT=str(path / "web"), QUERY_STRING="measure"))
+                headers, result = proc.stdout.split(b"\r\n\r\n")
+                self.assertIn(f"Status: {status}".encode(), headers, calls.read_text())
+                self.assertNotIn(b"synthetic", result)
+                return json.loads(result), calls.read_text().splitlines()
+
+            cases = (("🚀 默认", "东京 + 一", 41), ("🎮 游戏", "香港 & 二", 103))
+            if parent:
+                old = install(Path(parent), root / "old")
+                for group, node, _ in cases:
+                    result, calls = request(old, group, node, 503)
+                    self.assertEqual(result, {"error": "nodes"})
+                    self.assertEqual(len(calls), 2, calls)
+                    self.assertIn("/delay?", calls[1])
+            new = install(archive, root / "new")
+            for group, node, delay in cases:
+                result, calls = request(new, group, node, 200)
+                self.assertEqual(result, {"delay": delay})
+                self.assertEqual(len(calls), 3)
+                self.assertTrue(calls[1].endswith("/providers/proxies"))
+                self.assertIn("/healthcheck?", calls[2])
+            result, calls = request(new, "🎮 游戏", "本地", 200)
+            self.assertEqual(result, {"delay": 19})
+            self.assertIn("/delay?", calls[-1])
+            (new / "timeout").touch()
+            _, calls = request(new, "🚀 默认", "东京 + 一", 503)
+            self.assertEqual(len(calls), 3)
+            self.assertIn("/healthcheck?", calls[-1])
+            (new / "timeout").unlink()
+            for group, node in (("🎮 游戏", "🚀 默认"), ("🚀 默认", "DIRECT"),
+                                ("🚀 默认", "香港 & 二"), ("缺失", "本地")):
+                _, calls = request(new, group, node, 503)
+                self.assertEqual(len(calls), 1)
+            for inventory in ({"providers": {"甲": owner, "乙": owner}}, {"wrong": {}},
+                              {"providers": {"甲": False}}):
+                (new / "providers.json").write_text(json.dumps(inventory))
+                _, calls = request(new, "🚀 默认", "东京 + 一", 503)
+                self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import permanent_build
 
-VERSION = "0.4.8-permanent-preview"
+VERSION = "0.4.9-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
 
@@ -24,6 +24,13 @@ def typed_nodes(body):
     # Keep the choices wire format backwards compatible; expose only kinds,
     # never the raw proxy object or a controller credential.
     for old, new in (
+        ('    for name,p in pairs(data.providers) do',
+         '    if type(data.providers) ~= "table" then os.exit(1) end\n'
+         '    for name,p in pairs(data.providers) do\n'
+         '        if type(p) ~= "table" or type(p.vehicleType) ~= "string" then os.exit(1) end'),
+        ('                    owner = name\n                    break', '                    owner = name'),
+        ('    if not owner then os.exit(1) end',
+         '    if not owner then print("inline"); return end'),
         ('local proxies = data.proxies', '''local proxies = data.proxies
 local group_type = {selector=true, urltest=true, fallback=true, loadbalance=true, relay=true}
 local action_type = {direct=true, reject=true, rejectdrop=true, compatible=true, pass=true, dns=true}
@@ -69,6 +76,22 @@ def collect_panel_v2(permanent, source=None):
     new = ('        mode|set-mode|core-version|rules|update-rules) permanent_panel_control "$1" ;;\n'
            '        core-check) permanent_core_check ;;\n' + old)
     body = permanent_build.replace(files[menu].decode(), old, new)
+    # Prefer a uniquely identified provider member. Some cores return a
+    # non-404 error on the generic delay route, so 404 fallback is too late.
+    # Inline proxies still use the generic route. Malformed responses and
+    # duplicate provider ownership must not turn into an inline probe.
+    body = permanent_build.replace(body, """            probe "proxies/$path/delay"
+            if [ "$status" = 404 ]; then
+                path=$({ printf '%s\\n%s\\n' "$group" "$node"; direct_api providers/proxies; } |
+                    lua "$CRASHDIR/libs/nodes.lua" provider) || exit 1
+                probe "providers/proxies/$path/healthcheck"
+            fi""", """            provider_path=$({ printf '%s\\n%s\\n' "$group" "$node"; direct_api providers/proxies; } |
+                lua "$CRASHDIR/libs/nodes.lua" provider) || exit 1
+            case "$provider_path" in
+                */*) probe "providers/proxies/$provider_path/healthcheck" ;;
+                inline) probe "proxies/$path/delay" ;;
+                *) exit 1 ;;
+            esac""")
     files[menu] = (body + "\n" + (src / "control.sh").read_text()
                    + "\n" + (src / "core-check.sh").read_text()).encode()
     return files
