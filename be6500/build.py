@@ -55,12 +55,8 @@ menus/6_core_config.sh
 menus/7_gateway.sh
 menus/8_tools.sh
 menus/9_upgrade.sh
-menus/bot_tg.sh
-menus/bot_tg_bind.sh
-menus/bot_tg_service.sh
 menus/check_port.sh
 menus/common.sh
-menus/ddns.sh
 menus/dns.sh
 menus/fw_filter.sh
 menus/override.sh
@@ -113,7 +109,53 @@ def replace_once(data, pattern, value):
     return data[:m.start()] + value + data[m.end():]
 
 
+# Keep upstream source intact. Each edit must match exactly once.
+CUTS = {
+    'menus/9_upgrade.sh': [
+        r'^            "2\) Singbox-reF1nd".*?^            "4\) Clash"[^\n]*\n',
+        r'^        2\)\n            crashcore=singboxr\n            ;;\n        3\)\n            crashcore=singbox\n            ;;\n        4\)\n            crashcore=clash\n            ;;\n',
+        r'^            "3\) [^\n]*SagerNet/sing-box[^\n]*\n',
+        r'^            "5\) [^\n]*DustinWin/sing-boxr[^\n]*\n',
+        r'^        3\)\n            project=SagerNet/sing-box\n.*?^            ;;\n',
+        r'^        5\)\n            project=DustinWin/proxy-tools\n            api_tag=sing-box\n.*?^            ;;\n',
+        r'^        content_line "[^\n]*UPG_CORE_V2_PREFIX.*?^            sub_content_line "\$UPG_CORE_V4_DOC"\n        }\n',
+        r'^        2\)\n            crashcore=singboxr\n            custcorelink=.*?^        4\)\n            crashcore=clash\n.*?^            ;;\n',
+    ],
+    'libs/set_cron.sh': [r'CRON_BOT (?=CRON_LEGACY)'],
+    'init.sh': [r' menus/bot_tg\.sh(?=; do)', r' ShellDDNS\.sh(?=; do)'],
+    'menu.sh': [r'^ +\[ "\$bot_tg_service"[^\n]+bot_tg_stop\n'],
+    'start.sh': [r'^    #停止tg_bot\n[^\n]+bot_tg_stop\n'],
+    'menus/1_start.sh': [r'^            # 启动 TG 机器人\n[^\n]+bot_tg_service[^\n]+\n[^\n]+bot_tg_start\n            fi\n'],
+    'menus/7_gateway.sh': [
+        r'^ +content_line "2\) \$GW_MENU_TG_BOT[^\n]*\n +content_line "3\) \$GW_MENU_DDNS"\n',
+        r'^        2\)\n            set_bot_tg\n            ;;\n        3\)\n[^\n]+ddns_menu\n            ;;\n',
+        r'^# tg_BOT相关\nset_bot_tg_config\(\).*?(?=^# 自定义入站\nset_vmess)',
+    ],
+    'menus/8_tools.sh': [
+        r'^        7\)\n            line_break\n            separator_line "="\n[^\n]*ShellDDNS\.sh.*?(?=^        8\)\n)',
+        r'^ +\[ -n "\$push_TG" \] && stat_TG[^\n]*\n',
+        r'(?<=comp_box )"[^\n]*TOOLS_LOG_TG_PREFIX[^\n]*\n +(?="[$]\{TOOLS_LOG_DEER_PREFIX)',
+        r'^        1\)\n            if \[ -n "\$push_TG" \]; then.*?^                chose_bot\n            fi\n            ;;\n',
+    ],
+    'libs/logger.sh': [r'^        \[ -n "\$push_TG" \] && \{\n.*?^        \}\n'],
+    'starts/afstart.sh': [
+        r'CRON_BOT="\$bot_tg_service" ',
+        r'^\t\t\tif \(ENVIRON\["CRON_BOT"\] == "ON"\) \{\n.*?^\t\t\t\}\n',
+    ],
+    'starts/start_legacy_wd.sh': [
+        r'^else\n    \[ -f [^\n]*start_legacy\.sh[^\n]*\n    killall bot_tg\.sh[^\n]*\n    start_legacy [^\n]+\n',
+    ],
+}
+
+
 def adapt(path, data):
+    for pattern in CUTS.get(path, ()):
+        data = replace_once(data, pattern, '')
+    if path == 'starts/start_legacy_wd.sh':
+        data = '[ "$1" = shellcrash ] || exit 0\n' + data
+    if re.search(r'bot_tg|push_TG|ShellDDNS|menus/ddns\.sh|CRON_BOT', data):
+        raise ValueError('Unexpected optional service reference in ' + path)
+
     if path == 'libs/i18n.sh':
         data = replace_once(data, r'^    i18n=\$\(cat [^\n]+', '    i18n=chs')
     elif path == 'menus/userguide.sh':
@@ -132,6 +174,8 @@ def collect():
         subprocess.run(['sh', '-n'], input=data, check=True)
         files[path] = data
     for path in sorted((SRC / 'lang/chs').glob('*.lang')):
+        if path.stem in ("bot_tg", "ddns"):
+            continue
         files[path.relative_to(SRC).as_posix()] = path.read_bytes()
     for path in PUBLIC.split():
         files[path] = (ROOT / 'public' / path).read_bytes()
