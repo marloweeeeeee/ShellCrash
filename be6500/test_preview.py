@@ -19,6 +19,49 @@ dns_redir_port=1053 db_port=9999 routing_mark=7894 crashcore=meta
 """
 
 class Preview(unittest.TestCase):
+    def test_panel(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/'web').mkdir()
+            (root/'be6500.version').write_text('test')
+            (root/'cgi').write_bytes(self.files['web/cgi-bin/profile'])
+            (root/'menu.sh').write_text(r'''
+[ "$1" = profile ] || exit 1
+echo "$2" >> calls
+case "$2" in
+    status) echo '{"slot":"a","running":true,"applied_at":123,"can_rollback":true}' ;;
+    apply) IFS= read -r input; echo "$input"; echo "$input" > received ;;
+    refresh) echo "配置未变。" ;;
+    rollback) echo "原服务未能恢复"; exit 1 ;;
+esac
+''')
+            def request(op, payload='',code=200,**extra):
+                env=dict(REMOTE_ADDR='127.0.0.1',HTTP_HOST='127.0.0.1:9998',
+                         HTTP_ORIGIN='http://127.0.0.1:9998',REQUEST_METHOD='POST',
+                         CONTENT_TYPE='application/x-shellcrash',DOCUMENT_ROOT=str(root/'web'),
+                         QUERY_STRING=op,CONTENT_LENGTH=str(len(payload.encode())))
+                env.update(extra)
+                r=subprocess.run(SHELL+['cgi'],env=env,cwd=d,input=payload.encode(),
+                                 capture_output=True,timeout=5,check=True)
+                headers,body=r.stdout.split(b'\r\n\r\n')
+                self.assertIn(('Status: '+str(code)).encode(),headers)
+                self.assertNotIn(b'private', r.stdout+r.stderr)
+                return json.loads(body)
+            for opts in [dict(HTTP_ORIGIN='https://example.org'),dict(HTTP_HOST='evil'),
+                         dict(REQUEST_METHOD='GET'),dict(CONTENT_TYPE='text/plain'),
+                         dict(REMOTE_ADDR='192.168.31.4')]:
+                request('refresh',code=403,**opts)
+            request('other',code=400)
+            request('apply','https://example.org\nextra\n',400)
+            request('apply','https://example.org/'+'a'*4096+'\n',400)
+            self.assertFalse((root/'calls').exists())
+            self.assertTrue(request('status')['running'])
+            url='https://example.org/配置?token=private&v=1\n'
+            self.assertEqual(request('apply',url)['result'],'applied')
+            self.assertEqual((root/'received').read_text(),url)
+            self.assertEqual(request('refresh')['result'],'unchanged')
+            self.assertEqual(request('rollback',code=409)['error'],'restore')
+
     def test_provider_lua(self):
         exe = shutil.which('lua') or shutil.which('texlua')
         if not exe:
