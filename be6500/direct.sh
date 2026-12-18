@@ -1,10 +1,28 @@
 # BE6500 Pro: full Mihomo profiles. Never source the URL or YAML.
 direct_select() {
     direct_root="$CRASHDIR/configs/direct"
-    direct_slot=
+    direct_slot= previous= applied=
     if [ -f "$direct_root/active" ]; then
-        IFS= read -r direct_slot < "$direct_root/active" || return 1
-        case "$direct_slot" in a|b) ;; *) return 1 ;; esac
+        {
+            IFS= read -r direct_slot || return 1
+            IFS= read -r previous || previous=
+            IFS= read -r applied || applied=
+        } < "$direct_root/active"
+        case "$direct_slot" in a|b|c) ;; *) return 1 ;; esac
+        case "$previous" in a|b|c|'') ;; *) return 1 ;; esac
+        [ "$previous" != "$direct_slot" ] || return 1
+        case "$applied" in *[!0-9]*) applied= ;; esac
+    fi
+    # Only startup may see the in-flight profile. Reboot discards tmpfs.
+    if [ "$1" = boot ] && [ -f "$TMPDIR/direct.lock/pending" ]; then
+        IFS= read -r holder < "$TMPDIR/direct.lock/owner" || return 1
+        case "$holder" in ''|*[!0-9]*) return 1 ;; esac
+        if [ -d "/proc/$holder" ]; then
+            IFS= read -r direct_slot < "$TMPDIR/direct.lock/pending" || return 1
+            case "$direct_slot" in a|b|c) ;; *) return 1 ;; esac
+        fi
+    fi
+    if [ -n "$direct_slot" ]; then
         core_config="$direct_root/$direct_slot/config.yaml"
         [ -s "$core_config" ] || return 1
     fi
@@ -12,9 +30,19 @@ direct_select() {
 }
 
 direct_publish() {
-    printf '%s\n' "$1" > "$direct_root/index.$$" &&
+    printf '%s\n%s\n%s\n' "$1" "$direct_slot" "$(date +%s)" > "$direct_root/index.$$" &&
         mv -f "$direct_root/index.$$" "$direct_root/active"
 }
+
+direct_status() (
+    direct_select "" || { echo '{"error":"invalid_profile"}'; exit 1; }
+    running=false; rollback=false
+    pidof CrashCore >/dev/null && running=true
+    if [ -n "$previous" ] && [ -s "$direct_root/$previous/config.yaml" ] &&
+        [ -s "$direct_root/$previous/url" ]; then rollback=true; fi
+    printf '{"slot":"%s","applied_at":%s,"running":%s,"can_rollback":%s}\n' \
+        "$direct_slot" "${applied:-null}" "$running" "$rollback"
+)
 
 direct_start() {
     rm -f "$TMPDIR/crash_start_time" || return 1
@@ -48,74 +76,102 @@ direct_apply() (
         # Serialize cleanup and recheck ownership before removing stale files.
         mkdir "$lock/reap" 2>/dev/null || exit 1
         if [ "$(cat "$lock/owner")" != "$owner" ]; then rmdir "$lock/reap"; exit 1; fi
-        rm -f "$lock/download" "$lock/owner"
+        rm -f "$lock/pending" "$lock/download" "$lock/owner"
         rmdir "$lock/reap" && rmdir "$lock" && mkdir "$lock" || exit 1
     fi
-    trap 'rm -f "$lock/download" "$lock/owner" "$direct_root/index.$$"; rmdir "$lock"' EXIT
+    trap 'rm -f "$lock/pending" "$lock/download" "$lock/owner" "$direct_root/index.$$"; rmdir "$lock"' EXIT
     # $$ can identify the parent shell inside a subshell.
     read -r self rest < /proc/self/stat && echo "$self" > "$lock/owner" || exit 1
-    direct_select || exit 1
-    url=$1
-    if [ -z "$url" ]; then
-        [ -n "$direct_slot" ] && IFS= read -r url < "$direct_root/$direct_slot/url" ||
-            { echo "尚未保存配置链接。"; exit 1; }
-    fi
-    case "$url" in
-        *[[:space:]]*|*\"*|*\\*) echo "链接格式错误。"; exit 1 ;;
-        https://?*) ;;
-        *) echo "请输入 HTTPS 直链。"; exit 1 ;;
-    esac
+    direct_select "" || exit 1
     core="$TMPDIR/CrashCore"
     [ -x "$core" ] || core="$BINDIR/CrashCore.raw"
     [ -x "$core" ] || { echo "请先安装 Mihomo 内核。"; exit 1; }
-    next=a
-    [ "$direct_slot" != a ] || next=b
-    dest="$direct_root/$next"
-    mkdir -p "$dest" || exit 1
-    file="$dest/config.yaml"
-    # Feed curl through stdin to avoid showing tokens in process arguments.
-    printf 'url = "%s"\n' "$url" | curl -q -gfsSL --proto '=https' --proto-redir '=https' \
-        --max-redirs 4 --connect-timeout 10 --max-time 45 --max-filesize 2097152 \
-        --config - -o "$TMPDIR/direct.lock/download" 2>/dev/null ||
-        { code=$?; if [ "$code" = 63 ]; then echo "配置超过 2 MiB。"; else echo "下载失败，当前配置未变。"; fi; exit 1; }
-    file_tmp="$TMPDIR/direct.lock/download"
+    if [ "$2" = rollback ]; then
+        next=$previous
+        [ -n "$next" ] && [ -s "$direct_root/$next/url" ] ||
+            { echo "暂无可回退的历史配置。"; exit 1; }
+        file_tmp="$direct_root/$next/config.yaml"
+    else
+        for next in a b c; do
+            [ "$next" = "$direct_slot" ] || [ "$next" = "$previous" ] || break
+        done
+        url=$1
+        if [ -z "$url" ]; then
+            [ -n "$direct_slot" ] && IFS= read -r url < "$direct_root/$direct_slot/url" ||
+                { echo "尚未保存配置链接。"; exit 1; }
+        fi
+        case "$url" in
+            *[[:space:]]*|*\"*|*\\*) echo "链接格式错误。"; exit 1 ;;
+            https://?*) ;;
+            *) echo "请输入 HTTPS 直链。"; exit 1 ;;
+        esac
+        dest="$direct_root/$next"
+        mkdir -p "$dest" || exit 1
+        file="$dest/config.yaml"
+        # Feed curl through stdin to avoid showing tokens in process arguments.
+        printf 'url = "%s"\n' "$url" | curl -q -gfsSL --proto '=https' --proto-redir '=https' \
+            --max-redirs 4 --connect-timeout 10 --max-time 45 --max-filesize 2097152 \
+            --config - -o "$TMPDIR/direct.lock/download" 2>/dev/null ||
+            { code=$?; if [ "$code" = 63 ]; then echo "配置超过 2 MiB。"; else echo "下载失败，当前配置未变。"; fi; exit 1; }
+        file_tmp="$TMPDIR/direct.lock/download"
+    fi
+    [ -s "$file_tmp" ] || { echo "配置文件为空或缺失。"; exit 1; }
     [ "$(wc -c < "$file_tmp")" -le 2097152 ] || { echo "配置超过 2 MiB。"; exit 1; }
     [ -s "$file_tmp" ] && "$core" -t -d "$BINDIR" -f "$file_tmp" >/dev/null 2>&1 ||
         { echo "Mihomo 校验未通过，当前配置未变。"; exit 1; }
     direct_preflight "$file_tmp" || exit 1
-    digest=$(sha256sum < "$file_tmp") || exit 1
-    if [ -n "$direct_slot" ] && [ "$digest" = "$(sha256sum < "$core_config")" ] &&
-        [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] && pidof CrashCore >/dev/null; then
-        echo "配置未变。"
-        exit 0
+    if [ "$2" != rollback ]; then
+        digest=$(sha256sum < "$file_tmp") || exit 1
+        if [ -n "$direct_slot" ] && [ "$digest" = "$(sha256sum < "$core_config")" ] &&
+            [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] && pidof CrashCore >/dev/null; then
+            echo "配置未变。"
+            exit 0
+        fi
+        cp "$file_tmp" "$file.new" && [ "$digest" = "$(sha256sum < "$file.new")" ] &&
+            printf '%s\n' "$url" > "$dest/url.new" &&
+            mv -f "$file.new" "$file" && mv -f "$dest/url.new" "$dest/url" || { echo "配置保存失败。"; exit 1; }
     fi
-    cp "$file_tmp" "$file.new" && [ "$digest" = "$(sha256sum < "$file.new")" ] &&
-        printf '%s\n' "$url" > "$dest/url.new" &&
-        mv -f "$file.new" "$file" && mv -f "$dest/url.new" "$dest/url" || { echo "配置保存失败。"; exit 1; }
     running=no
     pidof CrashCore >/dev/null && running=yes
-    direct_publish "$next" || exit 1
-    if direct_start; then
+    printf '%s\n' "$next" > "$lock/pending" || exit 1
+    if direct_start && direct_publish "$next"; then
         echo "配置已应用。"
         exit 0
     fi
+    rm -f "$lock/pending" || exit 1
     "$CRASHDIR/start.sh" stop >/dev/null 2>&1
-    if [ -n "$direct_slot" ]; then
-        direct_publish "$direct_slot" || { echo "恢复配置指针失败。"; exit 1; }
-    else
-        rm -f "$direct_root/active" || exit 1
-    fi
-    echo "启动失败，已恢复原配置选择。"
+    echo "启动或保存失败，保留原配置。"
     if [ "$running" = yes ]; then
         direct_start || echo "原服务未能恢复，请检查启动日志。"
     fi
     exit 1
 )
 
+direct_command() (
+    case "$1" in
+        status) direct_status ;;
+        rollback) direct_apply "" rollback ;;
+        refresh) direct_apply "" ;;
+        apply) IFS= read -r link && [ -n "$link" ] && direct_apply "$link" ;;
+        *) exit 2 ;;
+    esac
+)
+
 set_core_config() (
-    echo "完整 Mihomo YAML 将直接生效，不合并本地覆写。"
-    printf '粘贴 HTTPS 直链，回车更新原链接，0 返回 > '
+    direct_select "" || exit 1
+    if [ -n "$direct_slot" ]; then
+        echo "当前使用完整 YAML，回车更新，粘贴新链接可替换。"
+        [ -z "$applied" ] || date -d "@$applied" '+上次应用 %Y-%m-%d %H:%M' 2>/dev/null
+        [ -z "$previous" ] || echo "输入 r 恢复上一版配置及其链接。"
+    else
+        echo "完整 Mihomo YAML 将直接生效，不合并本地覆写。"
+    fi
+    printf 'HTTPS 直链，0 返回 > '
     IFS= read -r link || exit 1
-    [ "$link" = 0 ] && exit 0
-    direct_apply "$link"
+    case "$link" in
+        0) exit 0 ;;
+        r|R) direct_command rollback ;;
+        '') direct_command refresh ;;
+        *) direct_apply "$link" ;;
+    esac
 )
