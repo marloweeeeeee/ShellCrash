@@ -15,7 +15,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'scripts'
 OUT = ROOT / 'dist'
-NAME = 'ShellCrash-BE6500Pro-v0.2.0-preview.tar.gz'
+NAME = 'ShellCrash-BE6500Pro-v0.3.0-preview.tar.gz'
 ASSETS = ('cn_ip.txt', 'cn_ipv6.txt', 'clash_providers.list', 'singbox_providers.list')
 PUBLIC = 'dns_direct_domains.list fake_ip_filter.list servers.list servers_chs.list task_chs.list'
 SCRIPTS = """
@@ -153,14 +153,14 @@ def adapt(path, data):
                          for f in ('guard.sh', 'direct.sh'))
     if path == 'starts/afstart.sh':
         # Direct profiles use the bounded firewall gate, not two serial waits.
-        data = replace_once(data, r'^\. "\$CRASHDIR"/libs/start_wait\.sh$', """if [ -f "$CRASHDIR/configs/direct/active" ]; then
+        data = replace_once(data, r'^\. "\$CRASHDIR"/libs/start_wait\.sh$', """if [ -f "$CRASHDIR/configs/direct/active" ] || [ -s "$TMPDIR/direct.lock/pending" ]; then
     test=direct
 else
     . "$CRASHDIR"/libs/start_wait.sh
 fi""")
     if path == 'starts/fw_start.sh':
         data = replace_once(data, r'^#停止旧的IPv6前缀监听', '''# Gate every firewall rebuild, including reloads outside afstart.
-if [ -f "$CRASHDIR/configs/direct/active" ]; then
+if [ -f "$CRASHDIR/configs/direct/active" ] || [ -s "$TMPDIR/direct.lock/pending" ]; then
     . "$CRASHDIR/menus/6_core_config.sh" || exit 1
     if ! direct_wait; then
         echo "DNS、代理端口或资源检查失败，取消防火墙接管。" >&2
@@ -170,11 +170,20 @@ if [ -f "$CRASHDIR/configs/direct/active" ]; then
 fi
 #停止旧的IPv6前缀监听''')
     if path == 'menu.sh':
+        data = replace_once(data, r'^# 加载执行目录，失败则初始化$', """if [ "$1" = profile ]; then
+    shift
+    [ -s "$CFG_PATH" ] || { echo "ShellCrash 尚未初始化" >&2; exit 1; }
+    . "$CRASHDIR/libs/get_config.sh" || :
+    . "$CRASHDIR/menus/6_core_config.sh" || exit 1
+    direct_command "$1"
+    exit $?
+fi
+# 加载执行目录，失败则初始化""")
         data = replace_once(data, r'^    # 检查/tmp配置文件.*?(?=^    top_box "[^\n]*MENU_WELCOME)', '')
         data = replace_once(data, r'\$MENU_MAIN_6\b', '从链接应用 Mihomo 配置')
     if path == 'menus/1_start.sh':
         data = replace_once(data, r'^    if \[ ! -s "\$core_config" .*?(?=^        "\$CRASHDIR/start.sh" start)', '''    . "$CRASHDIR/menus/6_core_config.sh" || return 1
-    direct_select || return 1
+    direct_select "" || return 1
     if [ -s "$core_config" ]; then
 ''')
     if path == 'menus/task_cmd.sh':
@@ -187,14 +196,14 @@ hotupdate() { update_config; }
 ''')
     if path == 'starts/bfstart.sh':
         data = replace_once(data, r'^#检查内核配置文件.*?(?=^#检查dashboard文件)', '''. "$CRASHDIR/menus/6_core_config.sh" || exit 1
-direct_select || exit 1
+direct_select boot || exit 1
 [ -s "$core_config" ] || { echo "请先从菜单 6 导入完整配置"; exit 1; }
 ''')
         data = replace_once(data, r'^if echo "\$crashcore" \| grep -q .singbox.; then$', '''if [ -n "$direct_slot" ]; then
     [ "$crashcore" = meta ] || exit 1
     direct_preflight "$core_config" || exit 1
     check_core || exit 1
-    direct_select || exit 1
+    direct_select boot || exit 1
     cp "$core_config" "$TMPDIR/direct.yaml.$$" &&
         mv -f "$TMPDIR/direct.yaml.$$" "$TMPDIR/config.yaml" || exit 1
 elif echo "$crashcore" | grep -q 'singbox'; then''')
@@ -218,7 +227,7 @@ elif echo "$crashcore" | grep -q 'singbox'; then''')
 
 def collect():
     files = {'version': (ROOT / 'version').read_bytes()}
-    files['be6500.version'] = b'0.2.0-preview\n'
+    files['be6500.version'] = b'0.3.0-preview\n'
     files['libs/provider_check.lua'] = (ROOT / 'be6500/provider_check.lua').read_bytes()
     for path in SCRIPTS:
         data = adapt(path, (SRC / path).read_text(encoding='utf8')).encode()
