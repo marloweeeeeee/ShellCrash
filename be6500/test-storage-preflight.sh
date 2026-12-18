@@ -112,3 +112,76 @@ set -e
 [ "$actual" = 2 ]
 printf '%s\n' "$out" | grep -F 'Usage:' >/dev/null
 printf '%s\n' '17 guard checks passed'
+
+# Use real local directory identity (-ef); the fixture uses the same visible
+# directory for success, never a bind mount on the host or router.
+trial="$work/trial"
+visible="$trial/app"
+digest=$(printf '%064d' 1)
+expected=$digest
+reserve=1024
+available=8396
+mkdir -p "$visible"
+chmod 700 "$trial"
+printf '%s\n' "$digest" >"$visible/.trial"
+candidate_mounts() {
+    valid_mount
+    printf 'sc-trial %s tmpfs rw 0 0\nsc-trial %s tmpfs rw 0 0\n' "$trial" "$visible" >>"$mounts"
+}
+candidate_expect() {
+    expected_status=$1; pattern=$2; app=${3:-$visible}
+    set +e
+    out=$($shell "$script" --state-candidate-fixture "$mounts" "$expected" "$reserve" "$trial" "$app" "$available" "$target")
+    status=$?
+    set -e
+    [ "$status" = "$expected_status" ] || { printf '%s\n' "$out"; exit 1; }
+    printf '%s\n' "$out" | grep -Fx "$pattern" >/dev/null
+    printf '%s\n' "$out" | grep -Fx 'mode=fixture' >/dev/null
+    if printf '%s\n' "$out" | grep -E 'checks_match_at_time_of_probe|TEST_SECRET_NEVER_PRINT' >/dev/null; then exit 1; fi
+}
+candidate_mounts
+candidate_expect 2 'reason=state_directory_not_precreated'
+[ ! -e "$target/shellcrash-be6500" ]
+mkdir -p "$target/shellcrash-be6500/state"
+chmod 755 "$target/shellcrash-be6500"
+chmod 700 "$target/shellcrash-be6500/state"
+candidate_expect 2 'reason=state_parent_not_private'
+chmod 700 "$target/shellcrash-be6500"
+chmod 755 "$trial"
+candidate_expect 2 'reason=trial_root_not_private'
+chmod 700 "$trial"
+candidate_expect 0 'state_candidate=fixture_checks_match'
+printf '%s\n' "$out" | grep -Fx 'trial_service_health=not_verified' >/dev/null
+printf '%s\n' "$out" | grep -Fx 'installation_approval=not_assessed' >/dev/null
+chmod 755 "$target/shellcrash-be6500/state"
+candidate_expect 2 'reason=state_directory_not_private'
+chmod 700 "$target/shellcrash-be6500/state"
+touch "$target/shellcrash-be6500/state/.existing"
+candidate_expect 2 'reason=state_directory_not_empty'
+test -f "$target/shellcrash-be6500/state/.existing"
+rm "$target/shellcrash-be6500/state/.existing"
+available=7167
+candidate_expect 2 'reason=insufficient_reported_headroom_for_reserve'
+available=7168
+candidate_expect 0 'state_candidate=fixture_checks_match'
+reserve=0
+candidate_expect 2 'reason=invalid_explicit_reserve'
+reserve=1024
+expected=$(printf '%064d' 2)
+candidate_expect 2 'reason=trial_digest_marker_mismatch'
+expected='wrong digest'
+candidate_expect 2 'reason=invalid_archive_digest'
+expected=$digest
+mv "$visible/.trial" "$work/trial-marker"
+ln -s "$work/trial-marker" "$visible/.trial"
+candidate_expect 2 'reason=trial_digest_marker_mismatch'
+rm "$visible/.trial"
+mv "$work/trial-marker" "$visible/.trial"
+mkdir "$work/unrelated"
+printf 'sc-trial %s tmpfs rw 0 0\n' "$work/unrelated" >>"$mounts"
+candidate_expect 2 'reason=active_trial_identity_mismatch' "$work/unrelated"
+# Simulated rollback removes the trial bind data but not the state directory.
+valid_mount
+candidate_expect 2 'reason=active_trial_mounts_not_confirmed'
+[ -d "$target/shellcrash-be6500/state" ]
+printf '%s\n' '14 state-candidate checks passed'

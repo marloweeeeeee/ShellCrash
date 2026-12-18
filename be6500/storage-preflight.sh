@@ -6,15 +6,48 @@ export LC_ALL
 mount_table=/proc/mounts
 mode=live
 guard=no
+state_candidate=no
+# v0.4.3: current, previous, and new candidate, at up to 2 MiB each.
+peak_kib=6144
 usage() {
-    printf '%s\n' "Usage: $0 CANONICAL_MOUNT_PATH | --guard" >&2
+    printf '%s\n' "Usage: $0 CANONICAL_MOUNT_PATH | --guard | --state-candidate ARCHIVE_SHA256 EXTRA_RESERVE_KIB" >&2
     exit 2
 }
 reject() {
     printf 'storage_result=rejected\nreason=%s\nboot_mount_timing=not_observed\n' "$1"
     exit 2
 }
+reported_available_blocks() {
+    if [ "$mode" = fixture ]; then
+        printf '%s\n' "$fixture_available"
+    else
+        df -Pk "$target" 2>/dev/null | awk '
+            END {if(NF < 6 || $4 !~ /^[0-9]+$/) exit 1; print $4}
+        '
+    fi
+}
 case "${1:-}" in
+    --state-candidate)
+        [ "$#" -eq 3 ] || usage
+        guard=yes
+        state_candidate=yes
+        expected_digest=$2
+        reserve_kib=$3
+        trial_base=/tmp/ShellCrash-be6500-trial
+        visible=/data/other_vol/ShellCrash
+        set -- /data/userdisk ;;
+    --state-candidate-fixture)
+        [ "$#" -eq 8 ] || usage
+        guard=yes
+        state_candidate=yes
+        mode=fixture
+        mount_table=$2
+        expected_digest=$3
+        reserve_kib=$4
+        trial_base=$5
+        visible=$6
+        fixture_available=$7
+        shift 7 ;;
     --guard)
         [ "$#" -eq 1 ] || usage
         guard=yes
@@ -93,7 +126,62 @@ if [ "$guard" = yes ]; then
     else
         printf 'mount_guard=fixture_mount_identity_matches\n'
     fi
-    printf '%s\n' 'boot_mount_timing=not_observed' 'filesystem_health=not_validated' 'installation_approval=not_assessed'
+    if [ "$state_candidate" = no ]; then
+        printf '%s\n' 'boot_mount_timing=not_observed' 'filesystem_health=not_validated' 'installation_approval=not_assessed'
+        exit 0
+    fi
+fi
+
+if [ "$state_candidate" = yes ]; then
+    # The first pilot checks an intentionally pre-created EMPTY directory.
+    # This mode does not choose it for the running service or write a marker.
+    case "$expected_digest" in ''|*[!0-9a-f]*) reject "invalid_archive_digest" ;; esac
+    [ "${#expected_digest}" -eq 64 ] || reject "invalid_archive_digest"
+    case "$reserve_kib" in ''|0*|*[!0-9]*) reject "invalid_explicit_reserve" ;; esac
+    [ "${#reserve_kib}" -le 8 ] || reject "invalid_explicit_reserve"
+    trial_app="$trial_base/app"
+    for path in "$trial_base" "$trial_app" "$visible"; do
+        [ -d "$path" ] && [ "$(readlink -f "$path")" = "$path" ] || reject "trial_path_missing_or_linked"
+    done
+    # An exact private tmpfs record and open live bind are required. Checking
+    # `-ef` in addition prevents a replacement at either preferred path.
+    awk -v t="$trial_base" -v l="$visible" '
+        $2==t || $2==l {
+            if($2==t) a++;
+            if($2==l) b++;
+            if($1!="sc-trial" || $3!="tmpfs") bad=1
+            n=split($4,f,","); rw=0; ro=0
+            for(i=1;i<=n;i++) {if(f[i]=="rw") rw++; if(f[i]=="ro") ro++}
+            if(rw!=1 || ro!=0) bad=1
+        }
+        END {exit !(a==1 && b==1 && !bad)}
+    ' "$mount_table" || reject "active_trial_mounts_not_confirmed"
+    [ "$visible" -ef "$trial_app" ] || reject "active_trial_identity_mismatch"
+    uid=$(id -u) || reject "cannot_read_identity"
+    [ "$mode" = fixture ] || [ "$uid" = 0 ] || reject "requires_local_root"
+    [ "$(stat -c %u:%a "$trial_base")" = "$uid:700" ] || reject "trial_root_not_private"
+    trial_marker="$trial_app/.trial"
+    [ ! -L "$trial_marker" ] && [ -f "$trial_marker" ] &&
+        [ "$(stat -c %s "$trial_marker")" = 65 ] &&
+        [ "$(cat "$trial_marker")" = "$expected_digest" ] || reject "trial_digest_marker_mismatch"
+    state="$base/state"
+    [ -d "$state" ] || reject "state_directory_not_precreated"
+    [ "$(stat -c %u:%a "$base")" = "$uid:700" ] || reject "state_parent_not_private"
+    [ "$(stat -c %u:%a "$state")" = "$uid:700" ] || reject "state_directory_not_private"
+    for entry in "$state"/* "$state"/.[!.]* "$state"/..?*; do
+        if [ -e "$entry" ] || [ -L "$entry" ]; then reject "state_directory_not_empty"; fi
+    done
+    available=$(reported_available_blocks) || reject "cannot_read_df_available_blocks"
+    case "$available" in ''|*[!0-9]*) reject "invalid_df_available_blocks" ;; esac
+    printf 'df_available_kib=%s\nprofile_only_peak_kib=%s\nexplicit_reserve_kib=%s\n' "$available" "$peak_kib" "$reserve_kib"
+    awk -v n="$available" -v p="$peak_kib" -v r="$reserve_kib" 'BEGIN {exit !(n>=p+r)}' ||
+        reject "insufficient_reported_headroom_for_reserve"
+    if [ "$mode" = live ]; then
+        printf '%s\n' 'state_candidate=checks_match_at_time_of_probe'
+    else
+        printf '%s\n' 'state_candidate=fixture_checks_match'
+    fi
+    printf '%s\n' 'trial_service_health=not_verified' 'boot_mount_timing=not_observed' 'filesystem_health=not_validated' 'installation_approval=not_assessed'
     exit 0
 fi
 report_size() {
@@ -122,18 +210,9 @@ if [ "$mode" = live ] && [ -d "$legacy" ] && [ "$(readlink -f "$legacy")" = "$le
     report_size existing_stock_provider_cache_allocated_kib "$legacy/providers"
     report_size existing_stock_rule_cache_allocated_kib "$legacy/ruleset"
 fi
-if [ "$mode" = fixture ]; then
-    available=$fixture_available
-else
-    available=$(df -Pk "$target" 2>/dev/null | awk '
-        END {if(NF < 6 || $4 !~ /^[0-9]+$/) exit 1; print $4}
-    ') || reject "cannot_read_df_available_blocks"
-fi
+available=$(reported_available_blocks) || reject "cannot_read_df_available_blocks"
 case "$available" in ''|*[!0-9]*) reject "invalid_df_available_blocks";; esac
-# Current and previous slots plus the candidate, at up to 2 MiB each.
-# v0.4.3 reclaims the unused slot before copying. This counts file bytes only:
-# UBIFS free blocks may recover later than unlink, and overhead is separate.
-peak_kib=6144
+# This is a file-byte budget only; UBIFS free blocks may lag unlink.
 headroom=$(awk -v n="$available" -v p="$peak_kib" 'BEGIN {printf "%.0f", n-p}')
 printf 'df_available_kib=%s\nprofile_only_peak_kib=%s\nheadroom_before_overhead_kib=%s\n' "$available" "$peak_kib" "$headroom"
 printf '%s\n' 'not_in_profile_peak=archives,metadata,reservation,urls,cache,filesystem_reclaim_delay'
