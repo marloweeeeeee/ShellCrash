@@ -1,8 +1,10 @@
 """BE6500 Pro v0.1 preview. Run python3 be6500/build.py on Linux, not the router.
-Produces an offline test archive in dist/. No installer, core or user settings.
+Produces an offline test archive in dist/. The trial installer is separate. No core or user settings.
 Rebuild twice and compare checksums before promoting a release.
 """
 import gzip
+import os
+import shlex
 import hashlib
 import io
 from pathlib import Path
@@ -13,7 +15,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'scripts'
 OUT = ROOT / 'dist'
-NAME = 'ShellCrash-BE6500Pro-v0.1-preview.tar.gz'
+NAME = 'ShellCrash-BE6500Pro-v0.2.0-preview.tar.gz'
 ASSETS = ('cn_ip.txt', 'cn_ipv6.txt', 'clash_providers.list', 'singbox_providers.list')
 PUBLIC = 'dns_direct_domains.list fake_ip_filter.list servers.list servers_chs.list task_chs.list'
 SCRIPTS = """
@@ -149,16 +151,18 @@ def adapt(path, data):
     if path == 'menus/6_core_config.sh':
         return '\n'.join((ROOT / 'be6500' / f).read_text(encoding='utf8')
                          for f in ('guard.sh', 'direct.sh'))
+    if path == 'starts/afstart.sh':
+        # Direct profiles use the bounded firewall gate, not two serial waits.
+        data = replace_once(data, r'^\. "\$CRASHDIR"/libs/start_wait\.sh$', """if [ -f "$CRASHDIR/configs/direct/active" ]; then
+    test=direct
+else
+    . "$CRASHDIR"/libs/start_wait.sh
+fi""")
     if path == 'starts/fw_start.sh':
         data = replace_once(data, r'^#停止旧的IPv6前缀监听', '''# Gate every firewall rebuild, including reloads outside afstart.
 if [ -f "$CRASHDIR/configs/direct/active" ]; then
     . "$CRASHDIR/menus/6_core_config.sh" || exit 1
-    ready=no
-    for attempt in 1 2 3; do
-        if direct_ready; then ready=yes; break; fi
-        sleep 1
-    done
-    if [ "$ready" != yes ]; then
+    if ! direct_wait; then
         echo "DNS、代理端口或资源检查失败，取消防火墙接管。" >&2
         touch "$CRASHDIR/.start_error"
         exit 1
@@ -214,11 +218,11 @@ elif echo "$crashcore" | grep -q 'singbox'; then''')
 
 def collect():
     files = {'version': (ROOT / 'version').read_bytes()}
-    files['be6500.version'] = b'0.1.1-preview\n'
+    files['be6500.version'] = b'0.2.0-preview\n'
     files['libs/provider_check.lua'] = (ROOT / 'be6500/provider_check.lua').read_bytes()
     for path in SCRIPTS:
         data = adapt(path, (SRC / path).read_text(encoding='utf8')).encode()
-        subprocess.run(['sh', '-n'], input=data, check=True)
+        subprocess.run(shlex.split(os.getenv("TEST_SHELL", "sh")) + ["-n"], input=data, check=True)
         files[path] = data
     for path in sorted((SRC / 'lang/chs').glob('*.lang')):
         if path.stem in ("bot_tg", "ddns"):
@@ -261,6 +265,9 @@ def build():
     (OUT / NAME).write_bytes(payload)
     digest = hashlib.sha256(payload).hexdigest()
     (OUT / (NAME + '.sha256')).write_text(digest + '  ' + NAME + '\n')
+    installer = (ROOT / 'be6500/trial.sh').read_text().replace('@ARCHIVE_SHA256@', digest)
+    subprocess.run(shlex.split(os.getenv("TEST_SHELL", "sh")) + ["-n"], input=installer.encode(), check=True)
+    (OUT / 'trial.sh').write_text(installer)
     print(NAME, len(files), 'files,', len(payload), 'bytes', digest)
 
 
