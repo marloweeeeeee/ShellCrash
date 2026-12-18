@@ -1,5 +1,5 @@
 #!/bin/sh
-# Only accessible over the loopback-only trial server. No query-string secrets.
+# LAN and loopback only. No query-string secrets.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 077
@@ -39,7 +39,7 @@ esac
 # builds export SCRIPT_FILENAME but omit DOCUMENT_ROOT.
 self=$(readlink -f "$0") || deny
 case "$self" in */web/cgi-bin/profile) ;; *) deny ;; esac
-web=$(dirname "$(dirname "$self")") || deny
+web=${self%/cgi-bin/profile}
 case "$DOCUMENT_ROOT" in
     /*) supplied=$(readlink -f "$DOCUMENT_ROOT" 2>/dev/null) || supplied= ;;
     *) supplied= ;;

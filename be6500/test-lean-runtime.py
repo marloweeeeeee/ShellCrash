@@ -57,6 +57,54 @@ class Lean(unittest.TestCase):
             run()
             self.assertEqual(cfg.read_text(),"CUSTOM=1\n")
 
+    def test_health_cron(self):
+        af = self.files["starts/afstart.sh"].decode()
+        block = af[af.index("    CRON_TASK="):af.index("#加载条件任务")]
+        block = block.replace("/data/shellcrash-be6500/permanent.sh;", "./manager;")
+        stop = next(line for line in self.files["start.sh"].decode().splitlines()
+                    if "SC_BE6500_HEALTH_V1" in line)
+        with tempfile.TemporaryDirectory() as work:
+            script = """
+set -e
+CRASHDIR=. start_old=OFF
+cronupdate() (export CRON_TASK CRON_LEGACY CRON_DIR; "$@" <old >new && mv new old)
+touch .permanent-managed manager
+printf '# keep\\n\\n0 4 * * * foo\\n' >original
+cp original old
+set -- -
+""" + block + """
+cmp original old
+echo 'health_tick() {' >manager
+""" + block + block + """
+test "$(grep -c SC_BE6500_HEALTH_V1 old)" = 1
+grep -F '*/3 * * * * /bin/sh /data/shellcrash-be6500/permanent.sh health' old
+""" + stop + """
+cmp original old
+"""
+            subprocess.run(["sh", "-c", script], cwd=work, check=True)
+
+    def test_read_lock_scope(self):
+        body = self.files["menus/6_core_config.sh"].decode()
+        case = body[body.index('    case "$1:${2:-}"'):body.index('    "$@"\n)')]
+        case = case.replace('/data/userdisk/shellcrash-be6500/state/direct', './direct')
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["sh", "-c", """
+set -e
+CRASHDIR=.
+mkdir configs direct
+ln -s ../direct configs/direct
+permanent_slots() { echo checked; }
+check() {
+""" + case + """
+}
+for op in mode rules core-version; do test -z "$(check permanent_panel_control_locked "$op")"; done
+for op in set-mode update-rules; do test "$(check permanent_panel_control_locked "$op")" = checked; done
+test "$(check permanent_direct_nodes select)" = checked
+rm configs/direct
+mkdir configs/direct
+if (check permanent_panel_control_locked mode); then exit 1; fi
+"""], cwd=work, check=True)
+
     def test_cron_no_reinstall(self):
         with tempfile.TemporaryDirectory() as work:
             cron = self.files["libs/set_cron.sh"].decode().replace('/tmp/ShellCrash-cron.', './mock-cron.')

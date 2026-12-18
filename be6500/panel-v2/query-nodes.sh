@@ -11,7 +11,7 @@
         # JSON strings cannot contain literal LF. Flatten only formatting.
         {
             printf '%s\n%s\n' "$group" "$node"
-            printf '%s' "$sources" | tr -d '\n'
+            [ -z "$sources" ] || printf '%s' "$sources" | tr -d '\n'
             printf '\n%s' "$inventory"
         } | lua "$CRASHDIR/libs/nodes.lua" "$1"
     }

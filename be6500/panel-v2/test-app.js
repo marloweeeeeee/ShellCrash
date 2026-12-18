@@ -139,9 +139,9 @@ async function operations() {
     return 'global';
   },'global'),'global');
   assert.deepEqual(modeCalls,[['set-mode','global'],['mode',undefined]]);
-  await assert.rejects(applyMode(async op=>op==='mode'?'direct':'global','global'),
+  await assert.rejects(applyMode(async op=>op==='mode'?'direct':'rule','global'),
     err=>err.code==='mismatch' && err.observedMode==='direct');
-  await assert.rejects(applyMode(async op=>{ if(op==='mode')throw {code:'network'}; return 'global'; },'global'),
+  await assert.rejects(applyMode(async op=>{ if(op==='mode')throw {code:'network'}; return 'rule'; },'global'),
     err=>err.observedMode===null);
   const unique=poolFor(groups,null);
   assert.equal(unique.filter(x=>x.name==='东京').length,1);
@@ -234,7 +234,7 @@ function fakePage() {
 const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
 async function startup() {
-  assert.equal(PANEL_VERSION,'0.4.13-permanent-preview');
+  assert.equal(PANEL_VERSION,'0.4.14-permanent-preview');
   for (const issue of ['stale-html','missing-meta','missing-control','no-fetch','embedded']) {
     const { doc, ids } = fakePage();
     let requests = 0, refreshes = 0;
@@ -305,7 +305,7 @@ async function startup() {
   await flush();
   assert.equal(ids['run-state'].textContent,'定制版运行中','late timed-out result is ignored');
   assert.deepEqual(calls,[
-    ['status',''],['status',''],['status',''],['groups',''],['mode',''],
+    ...Array(3).fill([['status',''],['groups',''],['mode','']]).flat(),
     ['status',''],['groups',''],['mode','']
   ]);
 }
@@ -390,11 +390,13 @@ async function ui() {
   assert.equal(calls.filter(x=>x[0]==='select').length,1,'current node is a no-op');
   onHome();
   groupRow().click();
+  const beforePick=calls.length;
   pickNode('东京').click();
   assert.equal(ids.dialog.open,false);
   onHome();
   await flush();
   assert.deepEqual(calls.filter(x=>x[0]==='select'),[['select','视频\n东京\n'],['select','消息\n东京\n']]);
+  assert.equal(calls.length,beforePick+1);
   assert.ok(groupRow().all().some(x=>x.textContent==='东京'),'readback updates the same Home row');
   onHome();
   assert.equal(ids['sheet-actions'].children.length,0);
@@ -405,6 +407,7 @@ async function ui() {
   const before=calls.length;
   assert.equal(probes.size,3);
   assert.equal(ids.measure.disabled,true);
+  assert.equal(ids.reload.disabled,false);
   ids.measure.click();
   assert.equal(calls.length,before,'cannot duplicate an active batch');
   const rowFor=(name)=>ids.nodes.children.find(row=>row.all().some(x=>x.textContent===name));
@@ -477,7 +480,7 @@ async function ui() {
   assert.ok(!calls.some(x=>x[0]==='set-mode'),'no write before confirmation');
   ids['sheet-actions'].children[1].click();
   await flush();
-  assert.deepEqual(calls.slice(-2),[['set-mode','global\n'],['mode','']]);
+  assert.deepEqual(calls.slice(-1),[['set-mode','global\n']]);
   assert.equal(ids['actual-mode'].textContent,'全局');
 }
 

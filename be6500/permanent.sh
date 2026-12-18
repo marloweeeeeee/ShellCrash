@@ -7,7 +7,7 @@ LC_ALL=C
 export LC_ALL
 fail() { printf 'permanent=refused\nreason=%s\n' "$1" >&2; return 1; }
 usage() {
-    printf '%s\n' 'status | marker-clear | provision SNAPSHOT | stage ARCHIVE SHA256 | discard SHA256 | activate SHA256 | install | boot | rollback | upgrade SHA256 | uninstall [--purge]'
+    printf '%s\n' 'status | health | marker-clear | provision SNAPSHOT | stage ARCHIVE SHA256 | discard SHA256 | activate SHA256 | install | boot | rollback | upgrade SHA256 | uninstall [--purge]'
 }
 valid_digest() {
     case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac
@@ -139,6 +139,7 @@ with_env() (
     . "$live/libs/get_config.sh" || :
     [ "$CRASHDIR" = "$live" ] && [ "$TMPDIR" = "$runtime" ] && [ "$BINDIR" = "$live" ] || exit 1
     case "$1" in
+        health_probe) health_probe ;;
         stock_probe)
             netstat -lnp 2>/dev/null | awk -v d="$dns_redir_port" -v p="$mix_port" '
                 /\/CrashCore/ {a=$4; sub(/^.*:/,"",a)
@@ -561,6 +562,77 @@ rollback_or_uninstall() {
         printf 'permanent=stock_verified_data_preserved\n'
     fi
 }
+# Invoked by managed cron only. Never use provider readiness or WAN traffic
+# as a liveness signal. Unknown observations break the streak.
+health_probe() {
+    case "$db_port:$dns_redir_port:$mix_port" in *[!0-9:]*|:*|*::*|*:) return 1 ;; esac
+    # Any HTTP response (including 401) proves the controller is responding.
+    if ! health_http; then
+        case "$health_rc" in 7|28|52|56) echo controller; return 0 ;; *) return 1 ;; esac
+    fi
+    sockets=$(netstat -lnp 2>/dev/null) || return 1
+    printf '%s\n' "$sockets" | awk -v pid="$pids" -v d="$dns_redir_port" -v m="$mix_port" '
+      $NF == pid "/CrashCore" {
+        a=$4; sub(/^.*:/,"",a)
+        if ($1~/^tcp/ && /LISTEN/ && a==m) mix=1
+        if (a==d && ($1~/^udp/ || ($1~/^tcp/ && /LISTEN/))) dns=1
+      }
+      END {if(!mix) exit 1; print dns ? "ok" : "dns"}'
+}
+health_http() {
+    curl -q -s --noproxy '*' --max-time 2 -o /dev/null "http://127.0.0.1:$db_port/version" ||
+        { health_rc=$?; return 1; }
+}
+health_now() { read -r up rest </proc/uptime && echo "${up%%.*}"; }
+health_tick() {
+    [ ! -e "$base/.health-stop" ] && [ ! -d "$profile_lock" ] && [ -s "$runtime/crash_start_time" ] &&
+        owned_direct && owns_core "$shared/CrashCore.raw" || return 0
+    hp=$pids
+    hf=$base/.health
+    now=$(health_now) || return 1
+    prev=0 count=0 last=0 older_at=0 prior=none
+    if [ -f "$hf" ]; then
+        read -r prev count last older_at prior <"$hf" || return 1
+        [ "$((now-prev))" -ge 150 ] || return 0
+        [ "$((now-prev))" -le 270 ] || count=0
+    fi
+    reason=$(with_env health_probe) || reason=unknown
+    case "$reason" in
+        controller|dns)
+            [ "$prior" = "$hp-$reason" ] || count=0
+            count=$((count+1)) ;;
+        *) count=0 ;;
+    esac
+    if [ "$count" -lt 3 ]; then
+        printf '%s\n' "$now $count $last $older_at $hp-$reason" >"$hf"
+        return
+    fi
+    [ ! -d "$profile_lock" ] && owns_core "$shared/CrashCore.raw" && [ "$hp" = "$pids" ] &&
+        read_release && [ "$(active_digest)" = "$chosen" ] && acquire_profile &&
+        [ "$(with_env health_probe)" = "$reason" ] && storage check && write_marker pending || return 1
+    transition_pending=yes
+    if [ "$older_at" = 0 ] || [ "$((now-older_at))" -ge 1800 ]; then
+        printf '%s\n' "$now 0 $now $last none" >"$hf" || return 1
+        logger -t sc-health "restart: $reason" || :
+        if with_env managed_start >/dev/null 2>&1 && owns_core "$shared/CrashCore.raw" &&
+            apply_tv_bypass && [ "$(with_env health_probe)" = ok ]; then
+            with_env restore >/dev/null 2>&1 || :
+            transition_pending=no
+            clear_marker
+            return
+        fi
+    fi
+    : >"$base/.health-stop"
+    logger -t sc-health "falling back to stock: $reason" || :
+    if return_stock_if_needed; then
+        transition_pending=no
+        clear_marker
+    else
+        logger -t sc-health 'stock recovery incomplete' || :
+        return 1
+    fi
+}
+
 run() {
     action=${1:-}
     case "$action" in
@@ -568,7 +640,7 @@ run() {
         stage) [ "$#" = 3 ] || { usage; return 2; } ;;
         uninstall)
             [ "$#" = 1 ] || { [ "$#" = 2 ] && [ "$2" = --purge ]; } || { usage; return 2; } ;;
-        status|marker-clear|install|boot|rollback) [ "$#" = 1 ] || { usage; return 2; } ;;
+        status|health|marker-clear|install|boot|rollback) [ "$#" = 1 ] || { usage; return 2; } ;;
         *) usage; return 2 ;;
     esac
     [ "$(id -u)" = 0 ] && [ "$(uname -m)" = aarch64 ] || { fail target_router_only; return 1; }
@@ -596,6 +668,7 @@ run() {
     trap interrupt_transition HUP INT TERM
     load_trial || { fail reviewed_trial_library_unavailable; return 1; }
     case "$action" in
+        health) health_tick ;;
         provision)
             case "$2" in /tmp/*|"$state/snapshot") ;; *) return 1 ;; esac
             [ "$(readlink -f "$2")" = "$2" ] && verify_stock && storage import "$2" ;;

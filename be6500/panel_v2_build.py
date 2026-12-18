@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import permanent_build
 
-VERSION = "0.4.13-permanent-preview"
+VERSION = "0.4.14-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
 
@@ -74,7 +74,7 @@ def lean_runtime(files, src):
     b = cfg.index('[ -z "$dns_fallback" ]', a)
     files["libs/get_config.sh"] = replace(cfg, cfg[a:b], '').encode()
     start = files["start.sh"].decode()
-    start = replace(start, "NF && !/start_legacy_wd.sh|运行时每/", "!/start_legacy_wd.sh|运行时每/")
+    start = replace(start, "NF && !/start_legacy_wd.sh|运行时每/", "!/start_legacy_wd.sh|运行时每|#SC_BE6500_HEALTH_V1$/")
     anchor = '. "$CRASHDIR"/libs/get_config.sh'
     files["start.sh"] = replace(start, anchor,
         (src / "managed-command.sh").read_text() + anchor).encode()
@@ -103,7 +103,19 @@ def lean_runtime(files, src):
     af = replace(af, af[a:b], '\tlogger ShellCrash服务已启动！\n')
     a = af.index('\tCRON_LEGACY=')
     b = af.index('\t#加载条件任务', a)
-    af = af[:a] + '\tif [ "$start_old" = ON ] || [ "$#" -gt 1 ]; then\n' + af[a:b] + '\tfi\n' + af[b:]
+    # Filter only our own cron line. Keep unrelated comments and blank lines.
+    cron_block = replace(af[a:b], 'NF && !seen[$0]++ { print }', r'''# Managed liveness probe
+        /#SC_BE6500_HEALTH_V1$/ { next }
+        FILENAME=="-" { seen[$0]=1; print; next }
+        NF && !seen[$0]++ { print }''')
+    cron_block = replace(cron_block, 'END {', r'''END {
+            if (ENVIRON["CRON_TASK"] == "health")
+                print "*/3 * * * * /bin/sh /data/shellcrash-be6500/permanent.sh health >/dev/null 2>&1 #SC_BE6500_HEALTH_V1"''')
+    af = af[:a] + r'''    CRON_TASK=
+    if [ -f "$CRASHDIR/.permanent-managed" ] &&
+        grep -q '^health_tick()' /data/shellcrash-be6500/permanent.sh; then CRON_TASK=health; fi
+    if [ -n "$CRON_TASK" ] || [ "$start_old" = ON ] || [ "$#" -gt 1 ]; then
+''' + cron_block + '\tfi\n' + af[b:]
     files["starts/afstart.sh"] = af.encode()
     for name in ("start.sh", "menu.sh", "starts/afstart.sh", "libs/set_cron.sh",
                  "libs/managed-launch.sh"):
@@ -134,6 +146,21 @@ def collect_panel_v2(permanent, source=None):
     new = ('        mode|set-mode|core-version|rules|update-rules) permanent_panel_control "$1" ;;\n'
            '        core-check) permanent_core_check ;;\n' + old)
     body = permanent_build.replace(files[menu].decode(), old, new)
+    # Controller reads never open profile data. Keep the lifecycle lock and
+    # check the live bind, without walking all three slots on each page load.
+    body = permanent_build.replace(body, '    permanent_slots bound "$CRASHDIR/configs/direct" || exit 1',
+        '''    case "$1:${2:-}" in
+        permanent_panel_control_locked:mode|permanent_panel_control_locked:core-version|permanent_panel_control_locked:rules)
+            [ "$CRASHDIR/configs/direct" -ef /data/userdisk/shellcrash-be6500/state/direct ] || exit 1 ;;
+        *) permanent_slots bound "$CRASHDIR/configs/direct" || exit 1 ;;
+    esac''')
+    # nodes.lua emits one escaped path and one compact JSON line.
+    body = permanent_build.replace(body, r"""            path=$(printf '%s\n' "$pair" | head -n 1)
+            body=$(printf '%s\n' "$pair" | tail -n 1)""", """            lf='
+'
+            path=${pair%%"$lf"*}
+            body=${pair#*"$lf"}
+            [ -n "$path" ] && [ "$body" != "$pair" ] && [ -n "$body" ] || exit 1""")
     # Only the panel-v2 bundle needs the combined provider inventory.
     start = body.index("    query_nodes() {")
     end = body.index('    case "$op" in', start)

@@ -2,7 +2,7 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.4.13-permanent-preview';
+  const PANEL_VERSION = '0.4.14-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
@@ -262,7 +262,7 @@
   async function applyMode(api, requested) {
     if (!modeName(requested)) throw fail('invalid');
     let failure = null;
-    try { await api('set-mode', requested); } catch (err) { failure = err; }
+    try { if (await api('set-mode', requested) === requested) return requested; } catch (err) { failure = err; }
     let observed;
     try { observed = await api('mode'); }
     catch (readError) {
@@ -375,6 +375,7 @@
     const actions = [...doc.querySelectorAll('[data-action]')];
     const dialog = $('dialog');
     let status = null, groups = [], tab = 'overview';
+    let measuring = false, generation = 0;
     let currentMode = null, modeWritable = false, groupReady = false, busy = false, timer;
     let readIssue = null;
     const results = new Map();
@@ -439,9 +440,10 @@
       return 'bolt';
     }
     function render() {
+      $('run-state').setAttribute('data-live',String(status?.running === true));
       set('run-state', status ? (status.running ? '定制版运行中' : '内核未运行') : '运行状态未确认');
       $('actual-mode').textContent = currentMode ? labels[currentMode] : '模式未知';
-      $('mode-hint').textContent = modeWritable ? '切换前需要确认，只改此刻运行模式。' :
+      $('mode-hint').textContent = modeWritable ? '' :
         (currentMode ? '当前接口不支持在面板切换模式。' : '当前接口未报告运行模式，不能在面板切换。');
       for (const b of modes) {
         b.disabled = busy || !modeWritable || !modeName(b.dataset.mode);
@@ -449,7 +451,7 @@
       }
       set('sync-time', status?.applied ? '当前配置应用时间 · ' + fmtTime(status.applied) : '当前配置应用时间未确认');
       const shown = visibleGroups();
-      set('group-count', groupReady ? shown.length + ' 个可见策略组' : '策略组未确认');
+      set('group-count', groupReady ? shown.length + ' 组' : '策略组未确认');
       set('node-count', groupReady ? poolFor(shown, null).length + ' 个节点' : '节点未确认');
       $('groups').replaceChildren();
       for (const g of shown) {
@@ -470,13 +472,13 @@
       $('nodes').replaceChildren();
       latencyLabels.clear();
       const candidates = poolFor(shown, null);
-      $('measure').disabled = busy || !groupReady || !candidates.length;
+      $('measure').disabled = measuring || busy || !groupReady || !candidates.length;
       for (const data of candidates) {
         const item = el('li'), b = button('row', undefined, () => selectNode(data.name));
         b.disabled = busy || !groupReady;
         const body = el('span');
         body.append(el('strong', '', data.name), el('span','detail',
-          data.using.join(' · ') || '未被当前显示的策略组选用'));
+          data.using.join(' · ') || '未使用'));
         const latency = el('span', 'value', delayText(results.get(data.name)));
         latencyLabels.set(data.name, latency);
         b.append(body, latency, icon('chev', 'chev'));
@@ -537,15 +539,15 @@
     async function reload() {
       groupReady = false;
       let issue = null;
-      try { status = await api('status'); }
-      catch (err) { status = null; issue = readError('status', err); }
+      const [info, list, mode] = await Promise.allSettled([api('status'),api('groups'),api('mode')]);
+      status = info.status === 'fulfilled' ? info.value : null;
+      if (!status) issue = readError('status', info.reason);
       if (status?.running !== true) {
         groups = [];
         currentMode = status?.mode || null;
         modeWritable = false;
         groupReady = Boolean(status);
       } else {
-        const [list, mode] = await Promise.allSettled([api('groups'), api('mode')]);
         groups = list.status === 'fulfilled' ? list.value : [];
         groupReady = list.status === 'fulfilled';
         if (!groupReady) issue = readError('groups', list.reason);
@@ -553,7 +555,6 @@
         currentMode = modeWritable ? mode.value : status.mode;
       }
       readIssue = issue;
-      render();
       return issue;
     }
     async function task(title, work) {
@@ -585,7 +586,7 @@
           pick.classList.add('selected');
           pick.setAttribute('aria-current', 'true');
         }
-        const annotation = [current ? '当前使用' : '', {
+        const annotation = [current ? '当前使用' : '', kind === 'node' ? delayText(results.get(node)) : '', {
           group:'跟随策略组', action:'内置动作', unknown:'类别未确认'
         }[kind]].filter(Boolean).join(' · ');
         if (annotation) pick.append(el('span', 'value', annotation));
@@ -624,6 +625,20 @@
         [button('button','取消', () => closeSheet()),doIt]);
     }
     function changeSelection(node, names, nodesOnly = false) {
+      // The CGI validates membership and reads the group back after PUT.
+      if (!nodesOnly && names.length === 1) return task('正在切换至 ' + node, async () => {
+        const group = names[0];
+        let result;
+        try { result = await api('select', {group,node}); }
+        catch (err) {
+          try { groups = await api('groups'); }
+          catch { groupReady = false; groups = []; }
+          throw err;
+        }
+        groups = groups.map(g => g.name === group ? {...g,now:node} : g);
+        const unsaved = result === 'selected_not_saved';
+        note(group + ' · ' + node + (unsaved ? ' 已切换，但未保存到重启后的选择。' : ''),unsaved);
+      });
       return task('正在逐组切换并核对…', async () => {
         const r = await applySelected(api,node,names,name => note('正在核对「' + name + '」…',false,true),nodesOnly);
         groups = r.groups || groups;
@@ -642,14 +657,28 @@
         note(message,!groupReady || pending.length > 0 || skipped.length > 0 || notSaved.length > 0);
       });
     }
-    $('measure').onclick = () => task('正在测延迟，同时最多 3 个节点，不切换节点…', async () => {
+    $('measure').onclick = async () => {
+      if (busy || measuring || !groupReady) return;
+      measuring = true;
+      const epoch = generation;
       const nodes = poolFor(visibleGroups(), null);
+      $('measure').disabled = true;
+      set('measure','测速中…');
       for (const node of nodes) recordDelay(node.name,null);
-      const measured = await measurePool(api,nodes,recordDelay);
-      note('已测 ' + measured.total + ' 个节点，' + measured.passed + ' 个返回延迟。' +
-        (measured.total !== measured.passed ? ' 未测得不等于不可用。' : ''));
-    });
-    for (const b of tabs) b.onclick = () => { navigate(b.dataset.tab); render(); };
+      try {
+        const measured = await measurePool((op,item) => {
+          if (epoch !== generation) throw fail('invalid');
+          return api(op,item);
+        }, nodes, (name,value) => { if (epoch === generation) recordDelay(name,value); });
+        if (!busy && !dialog.open && tab === 'pool' && epoch === generation)
+          note('已测 ' + measured.total + ' 个节点，' + measured.passed + ' 个返回延迟。');
+      } finally {
+        measuring = false;
+        set('measure','测延迟');
+        $('measure').disabled = busy || !groupReady || !latencyLabels.size;
+      }
+    };
+    for (const b of tabs) b.onclick = () => navigate(b.dataset.tab);
     for (const b of modes) b.onclick = () => {
       const wanted = modeName(b.dataset.mode);
       if (busy || !modeWritable || !wanted || wanted === currentMode) return;
@@ -772,6 +801,7 @@
     }
     function syncOrRollback(op, item) {
       return task(op === 'rollback' ? '正在恢复上一版，请保持页面打开…' : '正在同步配置，请保持页面打开…', async () => {
+        generation++;
         let result;
         let rejected = null;
         try { result = await api(op,item); } catch (err) { rejected = err; }
