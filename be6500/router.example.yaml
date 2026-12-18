@@ -5,6 +5,7 @@ routing-mark: 7894
 allow-lan: true
 ipv6: true
 mode: rule
+# 默认仅本机访问。局域网直连需要调整监听地址、访问限制和双方一致的 secret。
 external-controller: 127.0.0.1:9999
 tun:
   enable: true
