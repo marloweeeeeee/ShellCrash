@@ -266,8 +266,16 @@ def collect():
     return files
 
 
-def build():
+def build(permanent=False):
     files = collect()
+    name = NAME
+    if permanent:
+        import permanent_build
+        files = permanent_build.collect_permanent(files)
+        name = permanent_build.NAME
+        for path in ('menus/6_core_config.sh', 'web/cgi-bin/profile'):
+            subprocess.run(shlex.split(os.getenv("TEST_SHELL", "sh")) + ["-n"],
+                           input=files[path], check=True)
     buf = io.BytesIO()
     with gzip.GzipFile(fileobj=buf, mode='wb', mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode='w') as archive:
@@ -282,14 +290,19 @@ def build():
                 check.extractfile(p).read() != data for p, data in files.items()):
             raise ValueError('Archive verification failed')
     OUT.mkdir(exist_ok=True)
-    (OUT / NAME).write_bytes(payload)
+    (OUT / name).write_bytes(payload)
     digest = hashlib.sha256(payload).hexdigest()
-    (OUT / (NAME + '.sha256')).write_text(digest + '  ' + NAME + '\n')
-    installer = (ROOT / 'be6500/trial.sh').read_text().replace('@ARCHIVE_SHA256@', digest)
-    subprocess.run(shlex.split(os.getenv("TEST_SHELL", "sh")) + ["-n"], input=installer.encode(), check=True)
-    (OUT / 'trial.sh').write_text(installer)
-    print(NAME, len(files), 'files,', len(payload), 'bytes', digest)
+    (OUT / (name + '.sha256')).write_text(digest + '  ' + name + '\n')
+    if not permanent:
+        installer = (ROOT / 'be6500/trial.sh').read_text().replace('@ARCHIVE_SHA256@', digest)
+        subprocess.run(shlex.split(os.getenv("TEST_SHELL", "sh")) + ["-n"], input=installer.encode(), check=True)
+        (OUT / 'trial.sh').write_text(installer)
+    print(name, len(files), 'files,', len(payload), 'bytes', digest)
 
 
 if __name__ == '__main__':
-    build()
+    from argparse import ArgumentParser
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('--permanent', action='store_true',
+                        help='build the separately-versioned permanent runtime for offline review')
+    build(permanent=parser.parse_args().permanent)
