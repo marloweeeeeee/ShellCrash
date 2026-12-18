@@ -26,7 +26,7 @@ prepare() (
     [ ! -e "$trial" ] && [ ! -L "$trial" ] || die "试装目录已存在，拒绝覆盖"
     need=$(du -sk "$live" | awk 'NR==1 {print $1}')
     free=$(df -Pk "$volume" | awk 'END {print $4}')
-    [ -n "$need" ] && [ "$free" -gt "$((need + 12288))" ] || die "空间不足，需额外预留 12 MiB"
+    [ -n "$need" ] && [ "$free" -gt "$((need + 16384))" ] || die "空间不足，需额外预留 16 MiB"
     stage="$trial.tmp.$$"
     mkdir "$stage" || exit 1
     trap 'rm -rf "$stage"' EXIT
