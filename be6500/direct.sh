@@ -202,10 +202,21 @@ direct_nodes() (
             echo '{"result":"selected"}' ;;
         measure)
             path=$(query_nodes measure) || exit 1
-            printf 'Authorization: Bearer %s\n' "$secret" |
-                curl -q -fsS --noproxy '*' --connect-timeout 1 --max-time 6 -H @- \
-                "http://127.0.0.1:$db_port/proxies/$path/delay?timeout=4000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" |
-                lua "$CRASHDIR/libs/nodes.lua" delay ;;
+            probe() {
+                reply=$(printf 'Authorization: Bearer %s\n' "$secret" |
+                    curl -q -sS --noproxy '*' --connect-timeout 1 --max-time 6 -H @- \
+                    -w '\n%{http_code}' \
+                    "http://127.0.0.1:$db_port/$1?timeout=4000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204") || exit 1
+                status=$(printf '%s\n' "$reply" | tail -n 1)
+            }
+            probe "proxies/$path/delay"
+            if [ "$status" = 404 ]; then
+                path=$({ printf '%s\n%s\n' "$group" "$node"; direct_api providers/proxies; } |
+                    lua "$CRASHDIR/libs/nodes.lua" provider) || exit 1
+                probe "providers/proxies/$path/healthcheck"
+            fi
+            [ "$status" = 200 ] || exit 1
+            printf '%s\n' "$reply" | sed '$d' | lua "$CRASHDIR/libs/nodes.lua" delay ;;
         *) exit 1 ;;
     esac
 )

@@ -33,7 +33,14 @@ local file=arg[1]
 arg[1]=arg[2]
 package.loaded.cjson={
   decode=function(s)
-    if s=='timing' then return {delay=63} end
+    if s:match('^timing%s*$') then return {delay=63} end
+    if arg[1]=='provider' then
+      local source={vehicleType='HTTP',proxies={{name='东京 & 1'}}}
+      local providers={virtual={vehicleType='Compatible',proxies=source.proxies}}
+      if s~='missing' then providers['源 +']=source end
+      if s=='duplicate' then providers.other=source end
+      return {providers=providers}
+    end
     local p={type='Selector',now=s,all={'A','东京 & 1'},secret='private'}
     return {proxies={['自选 +']=p,auto={type='URLTest',all={'A'}}}}
   end,
@@ -55,11 +62,17 @@ curl() {
     cat >/dev/null
     for v in "$@"; do last=$v; done
     case "$last" in
+        */providers/proxies) echo lookup >> probes; cat sources ;;
+        */providers/proxies/%E6%BA%90%20%2B/%E4%B8%9C%E4%BA%AC%20%26%201/healthcheck\?*)
+            echo health >> probes
+            printf 'timing\n200' ;;
         */proxies) cat current ;;
         */proxies/%E8%87%AA%E9%80%89%20%2B)
             echo put >> requests
             [ -e frozen ] || printf '东京 & 1' > current ;;
-        */proxies/%E4%B8%9C%E4%BA%AC%20%26%201/delay\?*) printf timing ;;
+        */proxies/%E4%B8%9C%E4%BA%AC%20%26%201/delay\?*)
+            if [ -e code ]; then printf 'error\n'; cat code
+            else printf 'timing\n200'; fi ;;
         *) return 1 ;;
     esac
 }
@@ -81,6 +94,21 @@ direct_command "$1"
             (root/'frozen').unlink()
             self.assertEqual(run('select')['result'],'selected')
             self.assertEqual(run('measure')['delay'],63)
+
+            (root/'sources').write_text('unique')
+            for code in ('401','500','000'):
+                (root/'code').write_text(code)
+                run('measure',False)
+            (root/'code').write_text('404')
+            run('measure',False,'自选 +\nunknown\n')
+            self.assertFalse((root/'probes').exists())
+            self.assertEqual(run('measure')['delay'],63)
+            for case in ('missing','duplicate'):
+                (root/'sources').write_text(case)
+                run('measure',False)
+            self.assertEqual((root/'probes').read_text().splitlines(),
+                             ['lookup','health','lookup','lookup'])
+            self.assertEqual((root/'requests').read_text().splitlines(),['put','put'])
 
     def test_panel(self):
         with tempfile.TemporaryDirectory() as d:

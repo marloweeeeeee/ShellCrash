@@ -15,7 +15,27 @@ if op == "delay" then
     return
 end
 local group, node = io.read("*l"), io.read("*l")
-local proxies = json.decode(io.read("*a")).proxies
+local data = json.decode(io.read("*a"))
+if op == "provider" then
+    -- The selector was checked before probing. Never guess between duplicate names.
+    if not valid(node) then os.exit(1) end
+    local owner
+    for name,p in pairs(data.providers) do
+        if p.vehicleType ~= "Compatible" and type(p.proxies) == "table" then
+            for _,proxy in ipairs(p.proxies) do
+                if proxy.name == node then
+                    if owner or not valid(name) then os.exit(1) end
+                    owner = name
+                    break
+                end
+            end
+        end
+    end
+    if not owner then os.exit(1) end
+    print(escape(owner).."/"..escape(node))
+    return
+end
+local proxies = data.proxies
 local list = {}
 for name,p in pairs(proxies) do
     if p.type == "Selector" and valid(name) and type(p.all)=="table" and not p.hidden then

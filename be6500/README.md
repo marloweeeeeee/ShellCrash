@@ -1,4 +1,4 @@
-# BE6500 Pro 0.4.1 试装版
+# BE6500 Pro 0.4.2 试装版
 
 适用于现有的 Mihomo、Mix、iptables 局域网配置。原版安装器不会自动使用定制包。试装脚本只做临时挂载，重启后挂载消失。不要把上游脚本升级功能当作定制版升级入口。
 
@@ -29,14 +29,14 @@ TEST_SHELL="busybox ash" python3 be6500/test_preview.py
 
 必须重新构建并配套使用本次 dist/trial.sh 和压缩包。不要复用旧版试装脚本。构建机上运行测试，挂载测试需要 Linux 的 unshare 用户和挂载命名空间。服务和控制器用替身，挂载和卸载使用真实系统调用。请勿直接以 root 身份执行 test_mount.sh。
 
-1. 将包和脚本传到路由器 /tmp。在安装目录外运行 sh /tmp/trial.sh stage /tmp/ShellCrash-BE6500Pro-v0.4.1-preview.tar.gz。先验证摘要和 MemAvailable（至少 96 MiB）。独立 tmpfs 挂在 /tmp/ShellCrash-be6500-trial，容量上限 20 MiB，准备完成至少保留 12 MiB。这里只保存程序、必要设置、SSH 文件和规则缓存副本。配置和缓存不能外传。不会复制内核、ui 目录和正在使用的 cache.db。stage 失败时尝试卸载整个试装卷并删除空目录。
+1. 将包和脚本传到路由器 /tmp。在安装目录外运行 sh /tmp/trial.sh stage /tmp/ShellCrash-BE6500Pro-v0.4.2-preview.tar.gz。先验证摘要和 MemAvailable（至少 96 MiB）。独立 tmpfs 挂在 /tmp/ShellCrash-be6500-trial，容量上限 20 MiB，准备完成至少保留 12 MiB。这里只保存程序、必要设置、SSH 文件和规则缓存副本。配置和缓存不能外传。不会复制内核、ui 目录和正在使用的 cache.db。试装时请重新选择节点，回滚后沿用原版选择。stage 失败时尝试卸载整个试装卷并删除空目录。
 2. 确认原服务和 SSH 正常，再在交互式终端运行 sh /tmp/trial.sh trial。原版内核只读绑定到独立路径，并在原目录被覆盖前核对文件身份和只读状态。绑定或校验失败时不停止原服务，不回退到复制内核。输入仅供本次使用的配置直链，请勿记录或上传终端内容。试装不需要 external-ui 和 external-ui-url，请从云端 YAML 去掉这两项，避免内核自行下载面板。规则文件和缓存使用相对路径，不要指定闪存绝对路径。
 3. 试装期间仍使用原有 SSH、UCI 和开机入口。三槽位、节点选择及新缓存只在本次试装中保留。试装器不向 /data/other 写入。原服务和固件自身仍可能在那里写入。已有卷的 I/O 异常原因尚未确诊。
 4. 关闭面板并退出安装目录，运行 sh /tmp/trial.sh rollback。先卸载试装绑定，再释放内核绑定并重启原版。核对 DNS、SSH 和原版服务后用 sh /tmp/trial.sh cleanup 释放内存卷。cleanup 会丢弃试装数据，运行中的副本拒绝清理。重启也会丢弃所有临时挂载和试装数据。
 
 ## Web 配置面板
 
-试装版不依赖 Zashboard。面板只显示可手动选择的策略组，点击节点后用控制器回读结果确认。测延迟只在点击时测试当前组，最多三个并发请求，测试目标为 https://www.gstatic.com/generate_204 。未测得结果不代表节点一定不可用。切换不主动断开已有连接。
+试装版不依赖 Zashboard。面板只显示可手动选择的策略组，点击节点后用控制器回读结果确认。测延迟只在点击时测试当前组，最多三个并发请求，测试目标为 https://www.gstatic.com/generate_204 。普通测速返回 404 时按节点名查找唯一的 provider，单独测试该节点。跨源重名时跳过。未测得结果不代表节点一定不可用。切换不主动断开已有连接。
 
 仅在试装副本激活后可用。面板以独立的 uhttpd 前台进程运行，需要固件支持 CGI。不会更改小米 nginx 或 Zashboard。先在电脑上建立 SSH 本地转发，示例使用路由器默认 LAN 地址。
 
