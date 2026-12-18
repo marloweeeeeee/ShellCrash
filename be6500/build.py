@@ -60,12 +60,10 @@ menus/common.sh
 menus/dns.sh
 menus/fw_filter.sh
 menus/override.sh
-menus/providers.sh
 menus/providers_clash.sh
 menus/providers_singbox.sh
 menus/running_status.sh
 menus/set_crashdir.sh
-menus/subconverter.sh
 menus/task_cmd.sh
 menus/tui_layout.sh
 menus/tui_lite.sh
@@ -81,7 +79,6 @@ starts/check_network.sh
 starts/clash_check.sh
 starts/clash_config_check.sh
 starts/clash_modify.sh
-starts/core_config.sh
 starts/core_exchange.sh
 starts/fw_getlanip.sh
 starts/fw_iptables.sh
@@ -149,6 +146,36 @@ CUTS = {
 
 
 def adapt(path, data):
+    if path == 'menus/6_core_config.sh':
+        return (ROOT / 'be6500/direct.sh').read_text(encoding='utf8')
+    if path == 'menu.sh':
+        data = replace_once(data, r'^    # 检查/tmp配置文件.*?(?=^    top_box "[^\n]*MENU_WELCOME)', '')
+        data = replace_once(data, r'\$MENU_MAIN_6\b', '从链接应用 Mihomo 配置')
+    if path == 'menus/1_start.sh':
+        data = replace_once(data, r'^    if \[ ! -s "\$core_config" .*?(?=^        "\$CRASHDIR/start.sh" start)', '''    . "$CRASHDIR/menus/6_core_config.sh" || return 1
+    direct_select || return 1
+    if [ -s "$core_config" ]; then
+''')
+    if path == 'menus/task_cmd.sh':
+        data = replace_once(data, r'^update_config\(\) .*?(?=^case "\$1" in)', '''update_config() {
+    . "$CRASHDIR/menus/6_core_config.sh" && direct_apply ""
+}
+# Keep the old task ID callable, without using the conversion path.
+hotupdate() { update_config; }
+
+''')
+    if path == 'starts/bfstart.sh':
+        data = replace_once(data, r'^#检查内核配置文件.*?(?=^#检查dashboard文件)', '''. "$CRASHDIR/menus/6_core_config.sh" || exit 1
+direct_select || exit 1
+[ -s "$core_config" ] || { echo "请先从菜单 6 导入完整配置"; exit 1; }
+''')
+        data = replace_once(data, r'^if echo "\$crashcore" \| grep -q .singbox.; then$', '''if [ -n "$direct_slot" ]; then
+    [ "$crashcore" = meta ] || exit 1
+    check_core || exit 1
+    direct_select || exit 1
+    cp "$core_config" "$TMPDIR/direct.yaml.$$" &&
+        mv -f "$TMPDIR/direct.yaml.$$" "$TMPDIR/config.yaml" || exit 1
+elif echo "$crashcore" | grep -q 'singbox'; then''')
     for pattern in CUTS.get(path, ()):
         data = replace_once(data, pattern, '')
     if path == 'starts/start_legacy_wd.sh':
@@ -179,6 +206,10 @@ def collect():
         files[path.relative_to(SRC).as_posix()] = path.read_bytes()
     for path in PUBLIC.split():
         files[path] = (ROOT / 'public' / path).read_bytes()
+        if path == 'task_chs.list':
+            tasks = files[path].decode()
+            tasks = replace_once(tasks, r'^104#[^\n]*', '104#$CRASHDIR/task/task.sh update_config#更新云端完整配置')
+            files[path] = replace_once(tasks, r'^105#[^\n]*\n', '').encode()
     # Only four data files are imported. Never extract or run bundled scripts.
     with tarfile.open(ROOT / 'ShellCrash.tar.gz', 'r:gz') as archive:
         for path in ASSETS:
