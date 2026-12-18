@@ -99,12 +99,13 @@ else
     ') || reject "cannot_read_df_available_blocks"
 fi
 case "$available" in ''|*[!0-9]*) reject "invalid_df_available_blocks";; esac
-# Three slot files plus the existing third slot's replacement .new; the
-# downloaded candidate, separately, is held under TMPDIR in the current code.
-peak_kib=8192
+# Current and previous slots plus the candidate, at up to 2 MiB each.
+# v0.4.3 reclaims the unused slot before copying. This counts file bytes only:
+# UBIFS free blocks may recover later than unlink, and overhead is separate.
+peak_kib=6144
 headroom=$(awk -v n="$available" -v p="$peak_kib" 'BEGIN {printf "%.0f", n-p}')
 printf 'df_available_kib=%s\nprofile_only_peak_kib=%s\nheadroom_before_overhead_kib=%s\n' "$available" "$peak_kib" "$headroom"
-printf '%s\n' 'not_in_profile_peak=archives,metadata,reservation,urls,cache'
+printf '%s\n' 'not_in_profile_peak=archives,metadata,reservation,urls,cache,filesystem_reclaim_delay'
 printf '%s\n' 'boot_mount_timing=not_observed' 'filesystem_health=not_validated' 'installation_approval=not_assessed'
 awk -v n="$available" -v p="$peak_kib" 'BEGIN {exit !(n<=p)}' && {
     printf 'storage_result=insufficient_reported_headroom_for_full_budget\n'

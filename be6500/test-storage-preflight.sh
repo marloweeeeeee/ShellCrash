@@ -23,12 +23,12 @@ expect() {
 export FIXTURE_FREE=8396
 printf 'fixture %s ubifs rw,relatime 0 0\n' "$target" >"$mounts"
 expect 0 'storage_result=inventory_only_pending_mount_timing_and_storage_validation'
-printf '%s\n' "$out" | grep -Fx 'headroom_before_overhead_kib=204' >/dev/null
+printf '%s\n' "$out" | grep -Fx 'headroom_before_overhead_kib=2252' >/dev/null
 printf '%s\n' "$out" | grep -Fx 'existing_candidate_cache_tree_allocated_kib=not_counted_symlink' >/dev/null
-export FIXTURE_FREE=8192
+export FIXTURE_FREE=6144
 expect 3 'headroom_before_overhead_kib=0'
-export FIXTURE_FREE=8000
-expect 3 'headroom_before_overhead_kib=-192'
+export FIXTURE_FREE=6000
+expect 3 'headroom_before_overhead_kib=-144'
 printf 'fixture %s ubifs ro 0 0\n' "$target" >"$mounts"
 expect 2 'reason=mount_reports_read_only'
 printf 'fixture %s tmpfs rw 0 0\n' "$target" >"$mounts"

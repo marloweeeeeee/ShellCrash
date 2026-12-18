@@ -15,7 +15,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'scripts'
 OUT = ROOT / 'dist'
-NAME = 'ShellCrash-BE6500Pro-v0.4.2-preview.tar.gz'
+NAME = 'ShellCrash-BE6500Pro-v0.4.3-preview.tar.gz'
 ASSETS = ('cn_ip.txt', 'cn_ipv6.txt', 'clash_providers.list', 'singbox_providers.list')
 PUBLIC = 'dns_direct_domains.list fake_ip_filter.list servers.list servers_chs.list task_chs.list'
 SCRIPTS = """
@@ -233,7 +233,7 @@ elif echo "$crashcore" | grep -q 'singbox'; then''')
 
 def collect():
     files = {'version': (ROOT / 'version').read_bytes()}
-    files['be6500.version'] = b'0.4.2-preview\n'
+    files['be6500.version'] = b'0.4.3-preview\n'
     files['libs/nodes.lua'] = (ROOT / 'be6500/nodes.lua').read_bytes()
     files['libs/provider_check.lua'] = (ROOT / 'be6500/provider_check.lua').read_bytes()
     for name in ('panel.sh', 'web/cgi-bin/profile', 'web/index.html', 'web/style.css', 'web/app.js'):

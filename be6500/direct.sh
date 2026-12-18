@@ -2,11 +2,28 @@
 direct_select() {
     direct_root="$CRASHDIR/configs/direct"
     direct_slot= previous= applied=
+    if [ "$1" = apply ]; then
+        [ ! -L "$direct_root/active" ] || return 1
+        [ ! -e "$direct_root/active" ] || [ -f "$direct_root/active" ] || return 1
+    fi
     if [ -f "$direct_root/active" ]; then
         {
             IFS= read -r direct_slot || return 1
-            IFS= read -r previous || previous=
-            IFS= read -r applied || applied=
+            if [ "$1" = apply ]; then
+                if IFS= read -r previous; then
+                    IFS= read -r applied || return 1
+                    extra=
+                    if IFS= read -r extra || [ -n "$extra" ]; then return 1; fi
+                    case "$applied" in ''|*[!0-9]*) return 1 ;; esac
+                else
+                    # Exact one-line legacy index is OK; a partial previous
+                    # line is not, since it may name a protected slot.
+                    [ -z "$previous" ] || return 1
+                fi
+            else
+                IFS= read -r previous || previous=
+                IFS= read -r applied || applied=
+            fi
         } < "$direct_root/active"
         case "$direct_slot" in a|b|c) ;; *) return 1 ;; esac
         case "$previous" in a|b|c|'') ;; *) return 1 ;; esac
@@ -30,9 +47,31 @@ direct_select() {
 }
 
 direct_publish() {
-    printf '%s\n%s\n%s\n' "$1" "$direct_slot" "$(date +%s)" > "$direct_root/index.$$" &&
-        mv -f "$direct_root/index.$$" "$direct_root/active"
+    index_tmp=$(mktemp "$direct_root/index.XXXXXX") || return 1
+    printf '%s\n%s\n%s\n' "$1" "$direct_slot" "$(date +%s)" > "$index_tmp" &&
+        mv -f "$index_tmp" "$direct_root/active"
 }
+
+# Only the inactive slot may be reclaimed. Validate every entry before
+# unlinking any; .new can remain after an interrupted write.
+direct_reclaim_candidate() (
+    target=$1
+    [ ! -L "$target" ] || exit 1
+    if [ ! -d "$target" ]; then
+        [ ! -e "$target" ] && mkdir "$target"
+        exit $?
+    fi
+    for entry in "$target"/* "$target"/.[!.]* "$target"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        case "${entry##*/}" in
+            config.yaml|url|config.yaml.new|url.new) ;;
+            *) exit 1 ;;
+        esac
+        [ ! -L "$entry" ] && [ -f "$entry" ] &&
+            [ "$(stat -c %h "$entry")" = 1 ] || exit 1
+    done
+    rm -f "$target/config.yaml" "$target/url" "$target/config.yaml.new" "$target/url.new"
+)
 
 direct_status() (
     direct_select "" || { echo '{"error":"invalid_profile"}'; exit 1; }
@@ -67,6 +106,7 @@ direct_apply() (
     [ "$crashcore" = meta ] && [ -n "$TMPDIR" ] && [ -n "$BINDIR" ] &&
         [ -d "$CRASHDIR/configs" ] || { echo "请先配置 Mihomo。"; exit 1; }
     direct_root="$CRASHDIR/configs/direct"
+    [ ! -L "$CRASHDIR/configs" ] && [ ! -L "$direct_root" ] || exit 1
     mkdir -p "$direct_root" "$TMPDIR" || exit 1
     lock="$TMPDIR/direct.lock"
     if ! mkdir "$lock" 2>/dev/null; then
@@ -79,10 +119,27 @@ direct_apply() (
         rm -f "$lock/pending" "$lock/download" "$lock/owner"
         rmdir "$lock/reap" && rmdir "$lock" && mkdir "$lock" || exit 1
     fi
-    trap 'rm -f "$lock/pending" "$lock/download" "$lock/owner" "$direct_root/index.$$"; rmdir "$lock"' EXIT
+    index_tmp= dest_tmp=
+    trap 'if [ -n "$dest_tmp" ]; then rm -f "$dest_tmp/config.yaml.new" "$dest_tmp/url.new"; fi
+        if [ -n "$index_tmp" ]; then rm -f "$index_tmp"; fi
+        rm -f "$lock/pending" "$lock/download" "$lock/owner"; rmdir "$lock"' EXIT
     # $$ can identify the parent shell inside a subshell.
     read -r self rest < /proc/self/stat && echo "$self" > "$lock/owner" || exit 1
-    direct_select "" || exit 1
+    direct_select apply || { echo "配置索引无法确认，未更新。"; exit 1; }
+    for saved in "$direct_slot" "$previous"; do
+        [ -n "$saved" ] || continue
+        slot_dir="$direct_root/$saved"
+        [ -d "$slot_dir" ] && [ ! -L "$slot_dir" ] || exit 1
+        for entry in "$slot_dir"/* "$slot_dir"/.[!.]* "$slot_dir"/..?*; do
+            [ -e "$entry" ] || [ -L "$entry" ] || continue
+            case "${entry##*/}" in config.yaml|url) ;; *) exit 1 ;; esac
+        done
+        for saved_file in "$slot_dir/config.yaml" "$slot_dir/url"; do
+            [ ! -L "$saved_file" ] && [ -f "$saved_file" ] && [ -s "$saved_file" ] || exit 1
+        done
+        saved_size=$(stat -c %s "$slot_dir/config.yaml") || exit 1
+        [ "$saved_size" -le 2097152 ] || exit 1
+    done
     core="$TMPDIR/CrashCore"
     [ -x "$core" ] || core="$BINDIR/CrashCore.raw"
     [ -x "$core" ] || { echo "请先安装 Mihomo 内核。"; exit 1; }
@@ -106,7 +163,6 @@ direct_apply() (
             *) echo "请输入 HTTPS 直链。"; exit 1 ;;
         esac
         dest="$direct_root/$next"
-        mkdir -p "$dest" || exit 1
         file="$dest/config.yaml"
         # Feed curl through stdin to avoid showing tokens in process arguments.
         printf 'url = "%s"\n' "$url" | curl -q -gfsSL --proto '=https' --proto-redir '=https' \
@@ -127,6 +183,22 @@ direct_apply() (
             echo "配置未变。"
             exit 0
         fi
+        # Unexpected state in any other unreferenced slot would make the
+        # space bound false. Do not clean slots other than the chosen candidate.
+        for spare in a b c; do
+            case "$spare" in "$direct_slot"|"$previous"|"$next") continue ;; esac
+            spare_dir="$direct_root/$spare"
+            [ ! -L "$spare_dir" ] || exit 1
+            [ -e "$spare_dir" ] || continue
+            [ -d "$spare_dir" ] || exit 1
+            for entry in "$spare_dir"/* "$spare_dir"/.[!.]* "$spare_dir"/..?*; do
+                if [ -e "$entry" ] || [ -L "$entry" ]; then
+                    echo "发现未索引的数据，未更新。"; exit 1
+                fi
+            done
+        done
+        direct_reclaim_candidate "$dest" || { echo "候选槽路径无法确认，未更新。"; exit 1; }
+        dest_tmp=$dest
         cp "$file_tmp" "$file.new" && [ "$digest" = "$(sha256sum < "$file.new")" ] &&
             printf '%s\n' "$url" > "$dest/url.new" &&
             mv -f "$file.new" "$file" && mv -f "$dest/url.new" "$dest/url" || { echo "配置保存失败。"; exit 1; }

@@ -386,6 +386,113 @@ set_core_config
             run()
             self.assertIn(url, (root/'request').read_text())
 
+    def test_reclaim_only_validated_candidate(self):
+        for mode in ('stale', 'bad_config', 'unchanged', 'rollback',
+                     'symlink_root', 'symlink_slot', 'symlink_old', 'symlink_new',
+                     'hardlink_new', 'special_new', 'unknown_entry',
+                     'unsafe_confirmed', 'ambiguous_index', 'legacy', 'unexplained_slot'):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                base = root/'configs/direct'
+                current, previous, spare = (base/s for s in ('a', 'b', 'c'))
+                for slot in (current, previous, spare):
+                    slot.mkdir(parents=True)
+                    (slot/'config.yaml').write_text(PROFILE + '# '+slot.name+'\n')
+                    (slot/'url').write_text('https://example.org/'+slot.name+'\n')
+                active = base/'active'
+                active.write_text('a\nb\n123\n')
+                (spare/'config.yaml.new').write_text('interrupted\n')
+                (spare/'url.new').write_text('interrupted\n')
+                candidate = root/'candidate'
+                candidate.write_text(PROFILE+'# replacement\n')
+                (root/'direct.sh').write_bytes(self.files['menus/6_core_config.sh'])
+                for name, body in {
+                    'CrashCore.raw': 'grep -q "^mixed-port:" "$5"',
+                    'start.sh': 'printf "%s\\n" "$1" >> events; [ "$1" = start ] || exit 0; '
+                                'CRASHDIR=$PWD TMPDIR=$PWD; . ./direct.sh; direct_select boot || exit 1; '
+                                'printf "%s\\n" "$direct_slot" >> started; '
+                                'if [ -f fail ]; then rm fail; exit 1; fi; echo ok > crash_start_time'
+                }.items():
+                    (root/name).write_text('#!/bin/sh\n'+body+'\n')
+                    (root/name).chmod(0o700)
+                if mode == 'bad_config':
+                    candidate.write_text('bad\n')
+                if mode == 'unchanged':
+                    candidate.write_bytes((current/'config.yaml').read_bytes())
+                if mode == 'rollback':
+                    (root/'fail').touch()
+                if mode == 'symlink_root':
+                    base.rename(root/'true-direct')
+                    base.symlink_to(root/'true-direct', target_is_directory=True)
+                if mode == 'symlink_slot':
+                    spare.rename(root/'true-c')
+                    spare.symlink_to(root/'true-c', target_is_directory=True)
+                if mode in ('symlink_old', 'symlink_new', 'hardlink_new', 'special_new'):
+                    bad = spare/('config.yaml' if mode == 'symlink_old' else 'config.yaml.new')
+                    bad.unlink()
+                    if mode == 'hardlink_new':
+                        os.link(current/'config.yaml', bad)
+                    elif mode == 'special_new':
+                        os.mkfifo(bad)
+                    else:
+                        bad.symlink_to(current/'config.yaml')
+                if mode == 'unknown_entry':
+                    (spare/'.unknown').write_text('leave me')
+                if mode == 'unsafe_confirmed':
+                    (previous/'config.yaml.new').write_text('leave me')
+                if mode == 'ambiguous_index':
+                    active.write_text('a\nb')
+                if mode in ('legacy', 'unexplained_slot'):
+                    active.write_text('a\n')
+                    if mode == 'legacy':
+                        shutil.rmtree(spare)
+                protected = {f: f.read_bytes() for slot in (current, previous) for f in
+                             (slot/'config.yaml', slot/'url')}
+                original_index = active.read_bytes()
+                script = ENV + r'''
+CRASHDIR=$PWD TMPDIR=$PWD BINDIR=$PWD crashcore=meta
+pidof() { return 0; }
+curl() {
+    cat >/dev/null
+    while [ "$1" != -o ]; do shift; done
+    command cp candidate "$2"
+}
+cp() {
+    target=${2%.new}
+    # Interrupted/new and old artifacts must be gone BEFORE the new copy.
+    [ ! -e "$target" ] && [ ! -e "$2" ] && [ ! -L "$2" ] || return 1
+    echo copied >> copy_events
+    command cp "$@"
+}
+. ./direct.sh
+direct_apply "$1"
+'''
+                url = 'https://example.org/a' if mode == 'unchanged' else 'https://example.org/new'
+                r = subprocess.run(SHELL+['-c', script, 'mock', url], cwd=d, text=True,
+                                   capture_output=True, timeout=5)
+                self.assertEqual(r.returncode == 0, mode in ('stale', 'unchanged', 'legacy'),
+                                 r.stdout+r.stderr)
+                self.assertFalse((root/'direct.lock').exists())
+                if mode == 'legacy':
+                    self.assertEqual(active.read_text().splitlines()[:2], ['b','a'])
+                    self.assertEqual((previous/'config.yaml').read_bytes(), candidate.read_bytes())
+                elif mode == 'stale':
+                    self.assertEqual(active.read_text().splitlines()[:2], ['c','a'])
+                    self.assertEqual((spare/'config.yaml').read_bytes(), candidate.read_bytes())
+                    self.assertFalse(list(spare.glob('*.new')))
+                    self.assertEqual((root/'copy_events').read_text(), 'copied\n')
+                else:
+                    self.assertEqual(active.read_bytes(), original_index)
+                    if mode == 'rollback':
+                        self.assertEqual((root/'started').read_text().splitlines(), ['c', 'a'])
+                    else:
+                        self.assertFalse((root/'events').exists())
+                        self.assertFalse((root/'copy_events').exists())
+                        self.assertEqual((spare/'url.new').read_text(), 'interrupted\n')
+                for f, data in protected.items():
+                    if mode != 'legacy' or f.parent != previous:
+                        self.assertEqual(f.read_bytes(), data)
+
     def test_status(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)
