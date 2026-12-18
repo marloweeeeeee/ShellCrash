@@ -238,7 +238,11 @@ archive_check() (
         END {exit bad || total>8388608}
     ') || exit 1
     [ "$names" = "$details_names" ] || exit 1
-    [ "$(tar -xOzf "$f" be6500-permanent.abi | od -An -tx1 | tr -d ' \n')" = 310a ] || exit 1
+    # Some router BusyBox builds omit od. Compare the exact two bytes.
+    abi_tmp=$(mktemp /tmp/sc-perm-abi.XXXXXX) || exit 1
+    trap 'rm -f "$abi_tmp"' EXIT
+    tar -xOzf "$f" be6500-permanent.abi >"$abi_tmp" &&
+        printf '1\n' | cmp -s - "$abi_tmp" || exit 1
     tar -xOzf "$f" be6500.version | awk '
         NR==1 {ok=$0 ~ /^[0-9]+\.[0-9]+\.[0-9]+-permanent-preview$/}
         END {exit !(NR==1&&ok)}
@@ -417,8 +421,9 @@ edit_hook() {
     if [ -e "$hook" ] || [ -L "$hook" ]; then
         regular "$hook" && [ "$(stat -c %u "$hook")" = 0 ] || return 1
         if [ -s "$hook" ]; then
-            last_byte=$(tail -c 1 "$hook" | od -An -tu1 | tr -d ' ')
-            [ "$last_byte" = 10 ] || return 1
+            # A sentinel prevents command substitution from stripping the LF.
+            last_byte=$(tail -c 1 "$hook" && printf x) || return 1
+            [ "$last_byte" = "$(printf '\nx')" ] || return 1
         fi
         hook_mode=$(stat -c %a "$hook") && hook_group=$(stat -c %g "$hook") &&
             before_hook=$(sha256sum <"$hook") || return 1

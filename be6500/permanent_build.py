@@ -6,7 +6,7 @@ its trial installer are not modified and are still the default build.
 from pathlib import Path
 
 
-VERSION = "0.4.4-permanent-preview"
+VERSION = "0.4.5-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 
 

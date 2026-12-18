@@ -32,6 +32,8 @@ profile_lock=$runtime/direct.lock
 choice=$home/selected-release
 marker=$state/interrupted
 hook=$work/auto_start.sh
+# Xiaomi's BusyBox image has no od applet. Any accidental use fails the test.
+od() { printf '%s\n' unexpected-od >>"$work/od.called"; return 127; }
 hook_line='/bin/sh /data/shellcrash-be6500/permanent.sh boot >/dev/null 2>&1 & # SC_BE6500_PERMANENT_V1'
 mkdir -p "$home/releases" "$direct" "$live/configs" "$runtime" "$work/files/menus"
 printf 'fixture-original\n' >"$live/configs/authorized_keys"
@@ -125,7 +127,13 @@ artifact() (
         a) printf '0.4.4-permanent-preview\n' >be6500.version; printf '1\n' >be6500-permanent.abi ;;
         b|c) printf '0.4.5-permanent-preview\n' >be6500.version; printf '1\n' >be6500-permanent.abi ;;
         stockish) printf '0.4.3-preview\n' >be6500.version; printf '1\n' >be6500-permanent.abi ;;
-        unknown) printf '0.4.5-permanent-preview\n' >be6500.version; printf '2\n' >be6500-permanent.abi ;;
+        unknown|no_abi_lf|nul_abi)
+            printf '0.4.5-permanent-preview\n' >be6500.version
+            case "$id" in
+                unknown) printf '2\n' ;;
+                no_abi_lf) printf '1' ;;
+                nul_abi) printf '1\000\n' ;;
+            esac >be6500-permanent.abi ;;
     esac
     printf '%s\n' "$id" >version
     tar -czf "$work/$id.gz" task_chs.list fake_ip_filter.list servers_chs.list clash_providers.list menus/task_cmd.sh panel.sh be6500.version be6500-permanent.abi version
@@ -134,7 +142,7 @@ artifact() (
     printf '%s\n' "$checksum"
 )
 a=$(artifact a); b=$(artifact b)
-if artifact stockish || artifact unknown; then exit 1; fi
+if artifact stockish || artifact unknown || artifact no_abi_lf || artifact nul_abi; then exit 1; fi
 previous_choice=''
 boot_once=$work/boot.once
 touch no-sync
@@ -149,6 +157,13 @@ rm obstruct_state
 locked_call transition_from_stock "$a"
 owned_direct && [ "$(active_digest)" = "$a" ] && read_release && [ "$chosen" = "$a" ]
 [ "$(sed -n '1,3p' events)" = "$(printf 'stop-core\nbind-app\nbind-direct')" ]
+normal_hook=$hook
+hook=$work/auto_start_no_final_lf.sh
+printf 'ORIGINAL_NO_LF=1' >"$hook"
+cp "$hook" "$work/expected_no_final_lf"
+if edit_hook add; then exit 1; fi
+cmp -s "$hook" "$work/expected_no_final_lf"
+hook=$normal_hook
 edit_hook add
 edit_hook add
 [ "$(grep -Fc SC_BE6500_PERMANENT_V1 "$hook")" = 1 ] && [ "$(stat -c %a "$hook")" = 750 ]
@@ -209,5 +224,6 @@ verify_stock && [ ! -e "$direct/active" ] && [ -s "$work/purged" ]
 [ "$(cat "$hook")" = "$(printf 'ORIGINAL_TV=1\nORIGINAL_OTHER=2')" ]
 [ "$(cat "$live/configs/authorized_keys")" = fixture-original ]
 [ "$(stat -c %a "$hook")" = 750 ]
+[ ! -e "$work/od.called" ]
 umount "$direct"
 printf '%s\n' 'managed lifecycle fixture passed'

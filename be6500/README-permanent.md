@@ -13,12 +13,15 @@ python3 -B be6500/build.py --permanent
 
 第一条仍生成实机已试装的 v0.4.3 和原 `trial.sh`；包摘要应当仍为
 `5adbc93ce3f197bd1f0049f9d3bd7504b080bdaa81db6ef303cb9649fb879146`。
-第二条生成单独的 **v0.4.4-permanent-preview** 及其 SHA-256，不覆盖原试装包或 `trial.sh`。新增的运行时逻辑只有持久写入门禁、共享操作锁和面板切组保存，不替换内核、规则或转发逻辑。以后升级由兼容的 `be6500-permanent.abi` 和审核通过的归档摘要决定，不靠改当前包文件。
+第二条生成单独的 **v0.4.5-permanent-preview** 及其 SHA-256，不覆盖原试装包或 `trial.sh`。新增的运行时逻辑只有持久写入门禁、共享操作锁和面板切组保存，不替换内核、规则或转发逻辑。以后升级由兼容的 `be6500-permanent.abi` 和审核通过的归档摘要决定，不靠改当前包文件。
 
 管理侧文件来自同一提交：`permanent.sh`、`permanent-slots.sh`、`permanent-selection.sh`、
 `permanent-selection.lua`、`storage-preflight.sh`、`trial-profile-verify.sh`，以及默认构建生成的 `trial.sh`。管理器复用后者的准备、共享和原版恢复函数，不执行试装入口或交互 seed。目录和程序包保存在 `/data/shellcrash-be6500`；配置、索引、分组选择等小状态保存在 `/data/userdisk/shellcrash-be6500/state`。配置和密钥不进仓库。
 实施方应在获准后用 root 私有权限准备管理目录及其 `releases/` 子目录（均为 700），将管理侧文件按
 600 保存并用 `sh` 调用。程序包先传到 `/tmp` 的受控目录；摘要要与独立审核记录比对，不把同一下载旁边的摘要当成真实性证明。
+
+v0.4.5 只修永久管理器对固件缺少 `od` 的兼容问题，保留原 ABI 和持久槽。
+如果此前已完成 provision，不要重新导入；更新管理器后，用新摘要从 stage 继续已批准的实机验收。
 
 ## 六条修订如何落地
 
