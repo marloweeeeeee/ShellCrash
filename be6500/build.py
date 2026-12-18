@@ -266,13 +266,17 @@ def collect():
     return files
 
 
-def build(permanent=False):
+def build(permanent=False, panel_v2=False):
     files = collect()
     name = NAME
-    if permanent:
+    if permanent or panel_v2:
         import permanent_build
         files = permanent_build.collect_permanent(files)
         name = permanent_build.NAME
+        if panel_v2:
+            import panel_v2_build
+            files = panel_v2_build.collect_panel_v2(files)
+            name = panel_v2_build.NAME
         for path in ('menus/6_core_config.sh', 'web/cgi-bin/profile'):
             subprocess.run(shlex.split(os.getenv("TEST_SHELL", "sh")) + ["-n"],
                            input=files[path], check=True)
@@ -293,7 +297,7 @@ def build(permanent=False):
     (OUT / name).write_bytes(payload)
     digest = hashlib.sha256(payload).hexdigest()
     (OUT / (name + '.sha256')).write_text(digest + '  ' + name + '\n')
-    if not permanent:
+    if not permanent and not panel_v2:
         installer = (ROOT / 'be6500/trial.sh').read_text().replace('@ARCHIVE_SHA256@', digest)
         subprocess.run(shlex.split(os.getenv("TEST_SHELL", "sh")) + ["-n"], input=installer.encode(), check=True)
         (OUT / 'trial.sh').write_text(installer)
@@ -303,6 +307,10 @@ def build(permanent=False):
 if __name__ == '__main__':
     from argparse import ArgumentParser
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument('--permanent', action='store_true',
-                        help='build the separately-versioned permanent runtime for offline review')
-    build(permanent=parser.parse_args().permanent)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--permanent', action='store_true',
+                      help='build the existing permanent runtime')
+    mode.add_argument('--panel-v2', action='store_true',
+                      help='build the opt-in permanent runtime with the new LAN panel')
+    args = parser.parse_args()
+    build(permanent=args.permanent, panel_v2=args.panel_v2)

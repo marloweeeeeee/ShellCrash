@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light"><title>LAOBAI HOME · 家庭网络</title>
+<link rel="stylesheet" href="style.css"></head><body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="ico-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/></symbol>
+<symbol id="ico-nodes" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7 8l4 8m6-8-4 8"/></symbol>
+<symbol id="ico-manage" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle fill="white" cx="9" cy="6" r="2"/><circle fill="white" cx="15" cy="12" r="2"/><circle fill="white" cx="10" cy="18" r="2"/></symbol>
+<symbol id="ico-play" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></symbol>
+<symbol id="ico-bolt" viewBox="0 0 24 24"><path d="m13 3-8 10h6l-1 8 9-11h-6z"/></symbol>
+<symbol id="ico-chat" viewBox="0 0 24 24"><path d="M5 5h14v11H9l-4 3z"/><path d="M8 10h8m-8 3h5"/></symbol>
+<symbol id="ico-star" viewBox="0 0 24 24"><path d="M12 3v18m-9-9h18M6 6l12 12M6 18 18 6"/></symbol>
+<symbol id="ico-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+<symbol id="ico-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+</defs></svg>
+<main>
+<header><span class="logo"><svg class="i"><use href="#ico-home"/></svg></span><span class="brand">LAOBAI HOME</span><span class="meta">BE6500 Pro</span><button type="button" class="mini" id="reload">刷新</button></header>
+<div id="panel-error" role="status" hidden></div>
+<section id="overview">
+<div class="intro"><h1>家庭网络</h1><span class="status"><span class="dot"></span><span id="run-state">读取状态中</span></span></div><div class="hero"><div class="hero-top"><span class="eyebrow">运行模式</span><span class="actual" id="actual-mode">读取中</span></div>
+<div class="modes" aria-label="网络模式"><button type="button" data-mode="direct" disabled>直连</button><button type="button" data-mode="rule" disabled>分流</button><button type="button" data-mode="global" disabled>全局</button></div><p class="subline" id="mode-hint"></p></div>
+<div class="section-head"><h2>策略组</h2><small id="group-count">点一行即可换节点</small></div><ul class="list" id="groups"></ul>
+
+</section>
+<section id="pool" hidden><h1 class="title">节点</h1><p class="lede">同一个节点只列一次。选节点后，只切换你勾选的组。<span id="node-count"></span></p><input type="search" class="search" id="filter" placeholder="搜索城市或节点" aria-label="搜索节点">
+<div id="target" class="target" hidden></div><div class="section-head"><h2>全部节点</h2><button class="button" id="measure" type="button">测一次延迟</button></div><ul class="list" id="nodes"></ul><p class="hint">延迟只在你点测速时读取，不在后台一直刷。</p></section>
+<section id="manage" hidden><h1 class="title">管理</h1><p class="lede">平时不改地址。服务器上改好后，直接同步同一个配置来源。</p>
+<div class="section-head"><h2>配置</h2><small>固定自托管来源</small></div><ul class="list">
+<li><button type="button" class="row" data-action="sync"><span><strong>同步配置</strong><span class="detail" id="sync-time">暂无同步记录</span></span><span class="value">沿用原地址</span></button></li>
+<li><button type="button" class="row" data-action="rollback"><span><strong>恢复上一版</strong><span class="detail">只有更新异常时才用</span></span></button></li>
+<li><button type="button" class="row" data-action="status"><span><strong>运行与回退记录</strong><span class="detail">看当前运行版本，以及上次为何回退</span></span></button></li></ul>
+<div class="section-head"><h2>维护</h2><small>低频操作</small></div><ul class="list">
+<li><div class="rule-note"><span><strong>规则集</strong><span class="detail" id="rules-time">沿用配置的更新策略，尚未接入手动刷新。</span></span><span class="unavailable-label">随配置管理</span></div></li>
+<li><button type="button" class="row" data-action="core"><span><strong>Mihomo 内核</strong><span class="detail">共享原版内核 · 不直接替换</span></span><span class="value">查看版本</span></button></li></ul>
+<details class="advance"><summary>高级设置</summary><p>服务器内容变化，直接用上面的「同步配置」。只有来源变了才替换地址；当前链接不会显示。</p><div class="advanced-input"><label for="subscription-url">新的 HTTPS 配置地址</label><input class="search" id="subscription-url" type="password" inputmode="url" autocomplete="off" spellcheck="false"><button class="button" type="button" id="subscription-apply" disabled>替换配置地址</button></div></details>
+</section>
+</main>
+<nav aria-label="面板导航"><button type="button" data-tab="overview"><svg class="i"><use href="#ico-home"/></svg>首页</button><button type="button" data-tab="pool"><svg class="i"><use href="#ico-nodes"/></svg>节点</button><button type="button" data-tab="manage"><svg class="i"><use href="#ico-manage"/></svg>管理</button></nav>
+<dialog id="dialog" aria-labelledby="sheet-title"><div class="sheet"><div class="sheet-head"><h2 id="sheet-title"></h2><button type="button" class="close" id="close" aria-label="关闭">×</button></div><p class="lede" id="sheet-note"></p><div id="sheet-content"></div><div class="actions" id="sheet-actions"></div></div></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<script src="app.js" defer></script></body></html>

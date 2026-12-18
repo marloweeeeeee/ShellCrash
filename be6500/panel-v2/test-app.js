@@ -1,0 +1,243 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { createApi, applySelected, applyMode, poolFor, measurePool, init, validUrl } = require('./app');
+const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+const status = { slot:'a', running:true, applied_at:1760000000, can_rollback:true };
+const groups = [
+  { name:'视频', now:'常用', choices:['常用','东京','东京','东京 '] },
+  { name:'AI 专线', now:'专线', choices:['专线','东京'] },
+  { name:'消息', now:'专线', choices:['专线','东京'] },
+  { name:'GLOBAL', now:'常用', choices:['常用','东京'] }
+];
+
+async function transport() {
+  const replies = {
+    status, groups:{groups}, select:{result:'selected_not_saved'}, measure:{delay:41},
+    mode:{mode:'rule'}, 'set-mode':{mode:'global'}, 'core-version':{version:'Mihomo 1.19.17'},
+    apply:{result:'applied'}, refresh:{result:'unchanged'}
+  };
+  const calls = [];
+  const api = createApi(async (url, opts) => {
+    calls.push([url, opts]);
+    return json(replies[url.split('?')[1]] || {error:'restore'}, url.endsWith('rollback') ? 409 : 200);
+  });
+  await api('status');
+  const g = await api('groups');
+  assert.deepEqual(g[0].choices,['常用','东京','东京 ']);
+  assert.equal(await api('select',{group:'视频',node:'东京 '}),'selected_not_saved');
+  assert.equal(await api('measure',{group:'消息',node:'东京'}),41);
+  assert.equal(await api('mode'),'rule');
+  assert.equal(await api('set-mode','global'),'global');
+  assert.equal(await api('core-version'),'Mihomo 1.19.17');
+  const token='https://fixture.invalid/s?key=NO-ECHO';
+  assert.equal(await api('apply',token),'applied');
+  assert.equal(await api('refresh'),'unchanged');
+  await assert.rejects(api('rollback'),{code:'restore'});
+  assert.deepEqual(calls.map(([url,o]) => [url,o.body]),[
+    ['status',''], ['groups',''], ['select','视频\n东京 \n'], ['measure','消息\n东京\n'],
+    ['mode',''], ['set-mode','global\n'], ['core-version',''], ['apply',token+'\n'], ['refresh',''], ['rollback','']
+  ].map(([op,b])=>['/cgi-bin/profile?'+op,b]));
+  for (const [,o] of calls) {
+    assert.equal(o.method,'POST');
+    assert.equal(o.headers['Content-Type'],'application/x-shellcrash');
+    assert.equal(o.credentials,'omit');
+    assert.equal(o.mode,'same-origin');
+    assert.equal(o.redirect,'error');
+    assert.equal(o.cache,'no-store');
+  }
+  const base='https://fixture.invalid/';
+  assert.ok(validUrl(base+'a'.repeat(4095-base.length)));
+  for (const invalid of ['http://fixture.invalid','https:///','https://x.invalid/a\nb','https://x.invalid/a b',
+    'https://x.invalid/a"','https://x.invalid/a\\b',base+'a'.repeat(4096-base.length),base+'日'.repeat(1400)])
+    assert.ok(!validUrl(invalid),invalid);
+  const n = calls.length;
+  await assert.rejects(api('refresh-provider'),{code:'invalid'});
+  await assert.rejects(api('apply','http://fixture.invalid'),{code:'invalid'});
+  await assert.rejects(api('set-mode','rule\ndirect'),{code:'invalid'});
+  await assert.rejects(api('select',{group:'x\ny',node:'n'}),{code:'invalid'});
+  await assert.rejects(api('select',{group:'x',node:'界'.repeat(342)}),{code:'invalid'});
+  await assert.rejects(api('status','body'),{code:'invalid'});
+  assert.equal(calls.length,n);
+  await assert.rejects(createApi(async()=>json({groups:[groups[0],groups[0]]}))('groups'),{code:'malformed'});
+  await assert.rejects(createApi(async()=>json({mode:'invented'}))('mode'),{code:'malformed'});
+  await assert.rejects(createApi(async()=>json({delay:0}))('measure',{group:'x',node:'n'}),{code:'malformed'});
+  await assert.rejects(createApi(async()=>({ok:false,status:403,json:async()=>{throw Error();}}))('status'),{code:'forbidden'});
+  await assert.rejects(createApi(async()=>json({error:'PRIVATE-RAW-RESPONSE'},500))('apply',token),
+    e=>e.code==='failed' && !e.message.includes('PRIVATE'));
+  await assert.rejects(createApi((_u,o)=>new Promise((_,reject)=>
+    o.signal.addEventListener('abort',()=>reject(Error('aborted')))),{deadline:()=>2})('status'),{code:'timeout'});
+}
+
+async function operations() {
+  const actual = structuredClone(groups);
+  const writes=[];
+  let reads=0;
+  const response=await applySelected(async (op,p) => {
+    if (op==='groups') { reads++; return structuredClone(actual); }
+    writes.push(p);
+    if (p.group==='视频') { actual[0].now=p.node; return 'selected_not_saved'; }
+    if (p.group==='消息') throw {code:'network'};
+    if (p.group==='GLOBAL') { actual[3].now=p.node; throw {code:'network'}; }
+    throw Error('unselected write');
+  },'东京',['视频','消息','不存在','GLOBAL','视频']);
+  assert.equal(reads,2);
+  assert.deepEqual(writes.map(x=>x.group),['视频','消息','GLOBAL']);
+  assert.deepEqual(response.outcome.map(x=>x.result),['confirmed','not-selected','unavailable','confirmed']);
+  assert.equal(response.outcome[0].notSaved,true);
+  assert.equal(response.groups[1].now,'专线');
+  let first=true;
+  const noRead=await applySelected(async op=>{
+    if (op==='groups' && first) {first=false;return groups;}
+    if (op==='select') return 'selected_not_saved';
+    throw {code:'network'};
+  },'东京',['视频']);
+  assert.equal(noRead.groups,null);
+  assert.equal(noRead.outcome[0].result,'unknown');
+  const modeCalls=[];
+  assert.equal(await applyMode(async(op,value)=>{
+    modeCalls.push([op,value]);
+    if(op==='set-mode') throw {code:'network'};
+    return 'global';
+  },'global'),'global');
+  assert.deepEqual(modeCalls,[['set-mode','global'],['mode',undefined]]);
+  await assert.rejects(applyMode(async op=>op==='mode'?'direct':'global','global'),
+    err=>err.code==='mismatch' && err.observedMode==='direct');
+  await assert.rejects(applyMode(async op=>{ if(op==='mode')throw {code:'network'}; return 'global'; },'global'),
+    err=>err.observedMode===null);
+  const unique=poolFor(groups,null);
+  assert.equal(unique.filter(x=>x.name==='东京').length,1);
+  assert.equal(unique.filter(x=>x.name==='东京 ').length,1);
+  assert.deepEqual(poolFor(groups,'AI 专线').map(x=>x.name),['专线','东京']);
+  let pending=0, max=0;
+  const sent=[];
+  const steps=[];
+  const measure=await measurePool(async(op,p)=>{
+    assert.equal(op,'measure');
+    sent.push(p.node);
+    max=Math.max(max,++pending);
+    await new Promise(r=>setImmediate(r));
+    pending--;
+    if(p.node==='东京')throw {code:'nodes'};
+    return 31;
+  },unique,(node,value)=>steps.push([node,value]),0);
+  assert.equal(max,1);
+  assert.equal(new Set(sent).size,measure.total);
+  assert.equal(measure.passed,measure.total-1);
+  assert.ok(steps.some(([name,v])=>name==='东京'&&v.delay===null));
+}
+
+class El {
+  constructor(tag='div') {
+    this.tag=tag; this.dataset={}; this.children=[]; this.attrs={}; this.hidden=false;
+    this.value=''; this.disabled=false; this.textContent=''; this.handlers={};
+    this.classList={add:()=>{}};
+  }
+  append(...items) { this.children.push(...items); }
+  replaceChildren(...items) { this.children=items; }
+  setAttribute(k,v) { this.attrs[k]=v; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(k,v) { this.handlers[k]=v; }
+  showModal() { this.open=true; }
+  close() { this.open=false; this.handlers.close?.(); }
+  click() { if(!this.disabled) this.onclick?.(); }
+  all() { return [this,...this.children.flatMap(x=>x.all())]; }
+}
+async function ui() {
+  const allIds=['overview','pool','manage','groups','nodes','filter','target','measure','actual-mode',
+    'mode-hint','sync-time','dialog','sheet-title','sheet-note','sheet-content','sheet-actions','close','toast',
+    'run-state','reload','rules-time','group-count','node-count','panel-error','subscription-url','subscription-apply'];
+  const ids=Object.fromEntries(allIds.map(id=>[id,new El()]));
+  const lists={};
+  for (const [kind,keys] of Object.entries({
+    mode:['direct','rule','global'], tab:['overview','pool','manage'],
+    action:['rules','sync','rollback','core','status']
+  })) lists['[data-'+kind+']']=keys.map(v=>{ const e=new El('button');e.dataset[kind]=v;return e; });
+  const doc={getElementById:id=>ids[id],querySelectorAll:q=>lists[q]||[],createElement:t=>new El(t),
+    createElementNS:(_,t)=>new El(t)};
+  const calls=[];
+  const state=structuredClone(groups);
+  let mode='rule', supported=false;
+  const win={scrollTo:()=>{},setTimeout:()=>0,fetch:async (url,opts) => {
+    const op=url.split('?')[1];
+    calls.push([op,opts.body]);
+    if(op==='status')return json(status);
+    if(op==='groups')return json({groups:state});
+    if(op==='mode')return supported ? json({mode}) : json({error:'invalid'},400);
+    if(op==='set-mode') {
+      mode=opts.body.slice(0,-1);
+      return json({mode});
+    }
+    if(op==='core-version')return json({version:'Mihomo 1.19.17'});
+    if(op==='apply')return json({result:'applied'});
+    if(op==='select') {
+      const [group,node]=opts.body.split('\n');
+      state.find(g=>g.name===group).now=node;
+      return json({result:'selected_not_saved'});
+    }
+    throw Error('unexpected '+op);
+  }};
+  win.top=win.self=win;
+  const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
+  await init(doc,win).ready;
+  assert.equal(ids['run-state'].textContent,'定制版运行中');
+  assert.equal(ids['actual-mode'].textContent,'模式未知');
+  assert.ok(lists['[data-mode]'].every(b=>b.disabled));
+  assert.ok(lists['[data-action]'].find(x=>x.dataset.action==='rules').disabled);
+  lists['[data-tab]'].find(x=>x.dataset.tab==='pool').click();
+  const node=ids.nodes.children.find(row=>row.children[0].all().some(x=>x.textContent==='东京'));
+  node.children[0].click();
+  const checks=ids['sheet-content'].all().filter(x=>x.tag==='input');
+  assert.ok(checks.some(x=>x.value==='AI 专线'));
+  assert.ok(checks.every(x=>!x.checked),'no group, especially AI, is checked by default');
+  assert.ok(ids['sheet-actions'].children[1].disabled);
+  const video=checks.find(x=>x.value==='视频');
+  video.checked=true; video.onchange();
+  ids['sheet-actions'].children[1].click();
+  await flush();
+  assert.deepEqual(calls.filter(x=>x[0]==='select'),[['select','视频\n东京\n']]);
+  assert.ok(ids.toast.textContent.includes('已切换，但未保存到重启后的选择'));
+  lists['[data-tab]'].find(x=>x.dataset.tab==='overview').click();
+  const group=ids.groups.children.find(row=>row.children[0].all().some(x=>x.textContent==='消息'));
+  group.children[0].click();
+  const one=ids.nodes.children.find(row=>row.children[0].all().some(x=>x.textContent==='东京'));
+  one.children[0].click();
+  await flush();
+  assert.deepEqual(calls.filter(x=>x[0]==='select'),[['select','视频\n东京\n'],['select','消息\n东京\n']]);
+  assert.equal(ids['sheet-actions'].children.length,0,'single-group change requires no extra dialog');
+  const token='https://fixture.invalid/s?secret=NO-ECHO';
+  ids['subscription-url'].value=token;
+  ids['subscription-apply'].click();
+  assert.equal(ids['subscription-url'].value,'');
+  assert.ok(!Object.values(ids).flatMap(x=>x.all()).some(x=>x.textContent.includes('NO-ECHO')));
+  ids.close.click();
+  assert.ok(!calls.some(x=>x[0]==='apply'));
+  assert.equal(ids['sheet-actions'].children.length,0);
+  ids['subscription-url'].value=token;
+  ids['subscription-apply'].click();
+  ids['sheet-actions'].children[1].click();
+  await flush();
+  assert.deepEqual(calls.filter(x=>x[0]==='apply'),[['apply',token+'\n']]);
+  assert.ok(!ids.toast.textContent.includes('NO-ECHO'));
+  lists['[data-action]'].find(x=>x.dataset.action==='core').click();
+  await flush();
+  assert.ok(ids['sheet-content'].children.some(x=>x.textContent.includes('Mihomo 1.19.17')));
+  assert.deepEqual(calls.filter(x=>x[0]==='core-version'),[['core-version','']]);
+  ids.close.click();
+  supported=true;
+  ids.reload.click();
+  await flush();
+  assert.equal(ids['actual-mode'].textContent,'分流');
+  lists['[data-mode]'].find(x=>x.dataset.mode==='global').click();
+  assert.ok(!calls.some(x=>x[0]==='set-mode'),'no write before confirmation');
+  ids['sheet-actions'].children[1].click();
+  await flush();
+  assert.deepEqual(calls.slice(-2),[['set-mode','global\n'],['mode','']]);
+  assert.equal(ids['actual-mode'].textContent,'全局');
+}
+
+(async()=>{
+  await transport();
+  await operations();
+  await ui();
+  console.log('panel-v2 API, confirmed operations and DOM contract tests passed');
+})().catch(err=>{console.error(err);process.exitCode=1;});

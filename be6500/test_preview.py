@@ -144,7 +144,7 @@ esac
                 return json.loads(body)
             for opts in [dict(HTTP_ORIGIN='https://example.org'),dict(HTTP_HOST='evil'),
                          dict(REQUEST_METHOD='GET'),dict(CONTENT_TYPE='text/plain'),
-                         dict(REMOTE_ADDR='192.168.31.4')]:
+                         dict(REMOTE_ADDR='192.168.32.4')]:
                 request('refresh',code=403,**opts)
             request('select','g\nx\nz\n',400)
             request('measure','g\n\n',400)
@@ -158,6 +158,9 @@ esac
             for doc in ('', str(root/'web'), str(root/'wrong')):
                 self.assertTrue(request('status',DOCUMENT_ROOT=doc,SCRIPT_FILENAME=str(cgi))['running'])
             self.assertTrue(request('status')['running'])
+            self.assertTrue(request('status', REMOTE_ADDR='192.168.31.4',
+                                    HTTP_HOST='192.168.31.1:9998',
+                                    HTTP_ORIGIN='http://192.168.31.1:9998')['running'])
             self.assertEqual(request('groups')['groups'],[])
             self.assertEqual(request('select','策略\n节点\n')['result'],'selected')
             self.assertEqual(request('measure','策略\n节点\n')['delay'],37)

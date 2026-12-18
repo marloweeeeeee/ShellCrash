@@ -11,7 +11,10 @@ import build
 import permanent_build
 
 SHELL = shlex.split(os.getenv("TEST_SHELL", "sh"))
-BASELINE = "5adbc93ce3f197bd1f0049f9d3bd7504b080bdaa81db6ef303cb9649fb879146"
+# Rebuilt from the deployed LAN baseline (7be6e9e), not the earlier
+# loopback-only trial archive. Keep both build paths reproducible.
+BASELINE = "0feb75c1a9b960c811e0c26e1506b98a6e65d3bfa5b1e96c032ab5aa0213c02b"
+LAN_PERMANENT_BASELINE = "82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701"
 PROFILE = (build.ROOT / "be6500/router.example.yaml").read_text()
 
 
@@ -35,6 +38,7 @@ class PermanentRuntime(unittest.TestCase):
                 build.build()
                 build.build(permanent=True)
                 first = (out / permanent_build.NAME).read_bytes()
+                self.assertEqual(hashlib.sha256(first).hexdigest(), LAN_PERMANENT_BASELINE)
                 build.build(permanent=True)
                 self.assertEqual((out / permanent_build.NAME).read_bytes(), first)
                 self.assertEqual(hashlib.sha256((out / build.NAME).read_bytes()).hexdigest(), BASELINE)
