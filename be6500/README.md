@@ -57,3 +57,15 @@ sh /data/other_vol/ShellCrash/panel.sh
 在开发机运行 node be6500/test_panel.js 验证界面交互。Python 测试包含 CGI 模拟请求。两者都不能验证真机 uhttpd 的 CGI 环境变量、超时行为或手机排版。复审时还需从转发端实际验证状态、刷新和失败处理，并确认局域网无法直接访问 9998。
 
 当 DOCUMENT_ROOT 缺失或错误时，CGI 以 SCRIPT_FILENAME 为候选，并与脚本真实路径核对。两个变量都不可用会拒绝请求，请在目标固件上优先验证。
+
+## 永久安装前的只读预检
+
+这不是安装器，不会写入目标卷、挂载文件系统或改变现役服务。复审时将 `storage-preflight.sh` 放入路由器的 `/tmp`，以实机 `/proc/mounts` 确认的规范挂载路径为参数。不要根据 `df` 的别名猜路径。
+
+~~~sh
+sh /tmp/storage-preflight.sh /path/to/confirmed-mount
+~~~
+
+脚本报告挂载、空间和相关目录的汇总大小，不读取配置或密钥内容。当前三槽算法在换版时的 YAML 峰值可达 8 MiB，不含归档、索引、缓存和文件系统开销；即使有剩余空间，也不能证明卷健康或开机时已经挂载。不满足条件时保留原版，不改开机入口。
+
+开发机可在 `be6500` 目录运行 `sh test-storage-preflight.sh`，测试不使用真实路由器或配置。
