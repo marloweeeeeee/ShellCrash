@@ -19,8 +19,11 @@ direct_publish() {
 direct_start() {
     rm -f "$TMPDIR/crash_start_time" || return 1
     "$CRASHDIR/start.sh" start || return 1
+    # Include configured delay, 60s readiness, firewall setup and scheduling margin.
+    delay=${start_delay:-0}
+    case "$delay" in *[!0-9]*) delay=0 ;; esac
     count=0
-    while [ "$count" -lt 55 ]; do
+    while [ "$count" -lt "$((120 + delay))" ]; do
         [ ! -f "$CRASHDIR/.start_error" ] || return 1
         if [ -s "$TMPDIR/crash_start_time" ] && pidof CrashCore >/dev/null; then
             return 0
