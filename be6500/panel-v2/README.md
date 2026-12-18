@@ -1,6 +1,8 @@
-# 手机面板 v2：v0.4.14 永久预览
+# 手机面板 v2：v0.4.15 永久预览
 
-v0.4.14 需要同步更新包外的 `be6500/permanent.sh`。Muse 备份旧管理器至受保护的临时路径后，在 /data/shellcrash-be6500 同目录写入新临时文件，核对摘要和 root:root 0700 权限后用 mv 原子替换 permanent.sh，再 stage → upgrade。旧管理器不注册自愈任务。回退旧包时先用新管理器完成回退，再恢复旧管理器。
+v0.4.15 修复所有弹窗的背景滚动穿透。已安装 v0.4.14 管理器时仅升级运行包。手机验收时先向下滚动首页，打开策略组，在列表两端继续拖动，再分别通过取消、选择、关闭按钮退出，确认背景不动、返回位置不变。
+
+从 v0.4.13 或更早版本升级需要同步更新包外的 `be6500/permanent.sh`。Muse 备份旧管理器至受保护的临时路径后，在 /data/shellcrash-be6500 同目录写入新临时文件，核对摘要和 root:root 0700 权限后用 mv 原子替换 permanent.sh，再 stage → upgrade。旧管理器不注册自愈任务。回退旧包时先用新管理器完成回退，再恢复旧管理器。
 
 - 正常接管后检查 crontab 仅有一条 SC_BE6500_HEALTH_V1，停止时自动清除。每三分钟检查本机控制器和 DNS 监听。仅在确认是本版本挂载、相同内核 PID、同一类故障连续三次且加锁复查仍失败后恢复。控制器任意 HTTP 响应算存活。只有能定位内核混合端口且 DNS 的 TCP、UDP 监听同时缺失才判 DNS 故障。进程消失由现有服务管理处理。监听仍在但解析异常的情况不自动重启。
 - 30 分钟最多两次重启，再次达到故障阈值或重启未通过门禁则尝试恢复原版，保留开机入口。本轮停止继续自愈。日志查 sc-health。无需制造实机断网，离线用 sh be6500/test-health.sh。
@@ -11,7 +13,7 @@ python3 -B be6500/build.py --panel-v2
 python3 -B be6500/test_panel_v2_build.py
 ```
 
-产物 `dist/ShellCrash-BE6500Pro-v0.4.14-permanent-preview.tar.gz` 保留永久管理器 ABI 1。原命令
+产物 `dist/ShellCrash-BE6500Pro-v0.4.15-permanent-preview.tar.gz` 保留永久管理器 ABI 1。原命令
 `--permanent` 仍生成 7be6e9e 的 v0.4.5 局域网包，摘要
 `82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701`。
 把新版暂存作候选，沿原版已验收的回退流程升级；**不要重新 provision、不要重装原版**。

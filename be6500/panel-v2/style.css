@@ -54,9 +54,11 @@ summary{padding:16px 0;font-weight:600}
 nav{position:fixed;z-index:3;bottom:calc(12px + env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(420px,92%);background:#fff;border:1px solid #e3e9e3;box-shadow:0 6px 24px #17362c18;border-radius:24px;padding:6px}
 nav button{flex:1;display:grid;justify-items:center;align-content:center;gap:3px;min-height:54px;color:var(--muted);font-size:12px;border-radius:18px}
 nav [aria-current]{background:var(--mist);color:var(--green);font-weight:bold}
-dialog{border:0;padding:0;border-radius:24px;width:min(480px,94%);color:inherit;background:#f7f8f5;max-height:88vh;max-height:88dvh;overscroll-behavior:contain}
+dialog{border:0;padding:0;border-radius:24px;width:min(480px,94%);color:inherit;background:#f7f8f5;max-height:88vh;max-height:88dvh;overflow-y:auto;overscroll-behavior:none}
 dialog::backdrop{background:#08201b66}
-body:has(dialog[open]){overflow:hidden}
+html[data-sheet-open]{overflow:hidden;overscroll-behavior:none;scroll-behavior:auto}
+html[data-sheet-open] body{position:fixed;inset-inline:0;overflow:hidden;overscroll-behavior:none}
+dialog::backdrop{touch-action:pinch-zoom}
 .sheet{padding:0 16px}
 .sheet-head,.actions{position:sticky;top:0;background:#f7f8f5;z-index:1;padding:13px 0}
 .actions{bottom:0;gap:10px;padding-bottom:calc(14px + env(safe-area-inset-bottom))}

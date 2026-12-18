@@ -2,7 +2,7 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.4.14-permanent-preview';
+  const PANEL_VERSION = '0.4.15-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
@@ -510,27 +510,60 @@
       }
       win.scrollTo?.(0,0);
     }
+    // iOS can pass a drag at either end of a modal to the page underneath.
+    let page = null, touchY = null;
+    function lockPage() {
+      if (page) return;
+      const x = win.scrollX || 0, y = Math.max(0, win.scrollY || 0);
+      page = {x, y, top:doc.body.style.top};
+      doc.body.style.top = -y + 'px';
+      doc.documentElement.setAttribute('data-sheet-open','');
+    }
+    function releaseSheet() {
+      // Native close is queued and may arrive after another sheet opens.
+      if (dialog.open || !page) return;
+      const {x,y,top} = page;
+      page = touchY = null;
+      $('sheet-content').replaceChildren();
+      $('sheet-actions').replaceChildren();
+      doc.documentElement.removeAttribute('data-sheet-open');
+      doc.body.style.top = top;
+      win.scrollTo(x,y);
+    }
+    dialog.addEventListener('touchstart', e => {
+      touchY = e.touches.length === 1 ? e.touches[0].clientY : null;
+    }, {passive:true});
+    dialog.addEventListener('touchmove', e => {
+      if (touchY === null || e.touches.length !== 1) return;
+      const y = e.touches[0].clientY, dy = y - touchY;
+      touchY = y;
+      const end = dialog.scrollHeight - dialog.clientHeight;
+      if (e.cancelable && (e.target === dialog || end <= 0 ||
+          (dy > 0 && dialog.scrollTop <= 0) || (dy < 0 && dialog.scrollTop >= end - 1))) {
+        e.preventDefault();
+      }
+    }, {passive:false});
     function sheet(title, text, content = [], controls = []) {
       set('sheet-title', title);
       set('sheet-note', text);
       $('sheet-content').replaceChildren(...content);
       $('sheet-actions').replaceChildren(...controls);
       if (!dialog.open) {
-        if (typeof dialog.showModal === 'function') dialog.showModal();
-        else note('当前浏览器不支持确认窗口，未执行操作。', true);
+        lockPage();
+        try { dialog.showModal(); }
+        catch {
+          releaseSheet();
+          note('当前浏览器无法打开确认窗口，未执行操作。', true);
+          return;
+        }
       }
+      dialog.scrollTop = 0;
     }
     function closeSheet() {
       dialog.close();
-      $('sheet-content').replaceChildren();
-      $('sheet-actions').replaceChildren();
+      releaseSheet();
     }
-    dialog.addEventListener('close', () => {
-      if (!dialog.open) {
-        $('sheet-content').replaceChildren();
-        $('sheet-actions').replaceChildren();
-      }
-    });
+    dialog.addEventListener('close', releaseSheet);
     function confirm(title, text, message, fn) {
       const yes = button('button primary', message, () => { closeSheet(); fn(); });
       yes.id = 'yes';

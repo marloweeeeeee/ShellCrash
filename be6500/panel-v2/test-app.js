@@ -194,7 +194,7 @@ async function operations() {
 
 class El {
   constructor(tag='div') {
-    this.tag=tag; this.dataset={}; this.children=[]; this.attrs={}; this.hidden=false;
+    this.style={top:''}; this.tag=tag; this.dataset={}; this.children=[]; this.attrs={}; this.hidden=false;
     this.value=''; this.disabled=false; this.textContent=''; this.handlers={};
     this.classList={add:()=>{}};
   }
@@ -234,7 +234,7 @@ function fakePage() {
 const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
 async function startup() {
-  assert.equal(PANEL_VERSION,'0.4.14-permanent-preview');
+  assert.equal(PANEL_VERSION,'0.4.15-permanent-preview');
   for (const issue of ['stale-html','missing-meta','missing-control','no-fetch','embedded']) {
     const { doc, ids } = fakePage();
     let requests = 0, refreshes = 0;
@@ -315,7 +315,7 @@ async function ui() {
   const calls=[], probes=new Map();
   const state=structuredClone(groups);
   let mode='rule', supported=false;
-  const win={scrollTo:()=>{},setTimeout:()=>0,fetch:async (url,opts) => {
+  const win={scrollTo:(x,y)=>{win.scrollX=x;win.scrollY=y;},setTimeout:()=>0,fetch:async (url,opts) => {
     const op=url.split('?')[1];
     calls.push([op,opts.body]);
     if(op==='status')return json(status);
@@ -370,6 +370,32 @@ async function ui() {
     assert.equal(ids.pool.hidden,true);
     assert.equal(homeTab.getAttribute('aria-current'),'page');
   };
+  win.scrollY=216;
+  groupRow().click();
+  const modal=ids.dialog;
+  assert.equal(doc.body.style.top,'-216px');
+  assert.equal(doc.documentElement.getAttribute('data-sheet-open'),'');
+  const drag=(top,dy,target=ids['sheet-content'],height=700)=>{
+    Object.assign(modal,{scrollHeight:height,clientHeight:400,scrollTop:top});
+    let blocked=false;
+    modal.handlers.touchstart({touches:[{clientY:150}]});
+    modal.handlers.touchmove({touches:[{clientY:150+dy}],target,cancelable:true,preventDefault(){blocked=true;}});
+    return blocked;
+  };
+  assert.ok(drag(0,20) && drag(300,-20) && drag(0,-10,modal));
+  assert.ok(drag(0,-20,undefined,400));
+  assert.ok(!drag(0,-20) && !drag(300,20) && !drag(100,30));
+  win.scrollY=0;
+  modal.close();
+  assert.equal(win.scrollY,216);
+  assert.equal(doc.body.style.top,'');
+  assert.equal(doc.documentElement.getAttribute('data-sheet-open'),null);
+  groupRow().click();
+  modal.handlers.close();
+  assert.equal(doc.body.style.top,'-216px');
+  assert.equal(modal.scrollTop,0);
+  ids.close.click();
+  assert.equal(win.scrollY,216);
   groupRow().click();
   onHome();
   assert.equal(ids.dialog.open,true);
