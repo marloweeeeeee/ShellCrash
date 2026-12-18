@@ -7,7 +7,54 @@ from pathlib import Path
 import build
 
 
+PROFILE = (build.ROOT / 'be6500/router.example.yaml').read_text()
+ENV = """redir_mod=Mix firewall_area=1 firewall_mod=iptables mix_port=7890 redir_port=7892
+dns_redir_port=1053 db_port=9999 routing_mark=7894 crashcore=meta
+"""
+
 class Preview(unittest.TestCase):
+    def test_firewall_gate(self):
+        # Run only the generated guard. Never invoke real networking commands.
+        gate, sep, _ = self.files['starts/fw_start.sh'].decode().partition('#停止旧的IPv6')
+        self.assertTrue(sep)
+        self.assertNotIn('getlanip', gate)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root/'configs/direct').mkdir(parents=True)
+            (root/'configs/direct/active').write_text('a\n')
+            (root/'menus').mkdir()
+            (root/'menus/6_core_config.sh').write_bytes(self.files['menus/6_core_config.sh'])
+            script = ENV + r'''
+CRASHDIR=$PWD TMPDIR=$PWD
+sleep() { :; }
+ip() { [ "$1" = link ] && [ "$mode" != tun ]; }
+netstat() { cat listeners; }
+curl() { cat >/dev/null; [ "$mode" != api ] && echo '{"version":"mock"}'; }
+lua() { cat >/dev/null; [ "$mode" != empty ]; }
+mode=$1
+''' + gate + '\necho reached > marker\n'
+            sockets = ('tcp 0 0 0.0.0.0:7890 x LISTEN 1/CrashCore\n'
+                       'tcp 0 0 :::7892 x LISTEN 1/CrashCore\n'
+                       'tcp 0 0 :::1053 x LISTEN 1/CrashCore\n'
+                       'udp 0 0 :::1053 x 1/CrashCore\n')
+            for mode in ('ok', 'udp', 'tcp', 'tun', 'api', 'empty', 'provider'):
+                with self.subTest(mode=mode):
+                    for f in ('marker', '.start_error'):
+                        (root/f).unlink(missing_ok=True)
+                    rows = sockets.splitlines()
+                    if mode in ('udp', 'tcp'):
+                        index = -1 if mode == 'udp' else -2
+                        rows[index] = rows[index].replace('CrashCore', 'other')
+                    (root/'listeners').write_text('\n'.join(rows)+'\n')
+                    (root/'config.yaml').write_text(PROFILE + (
+                        'rule-providers:\n' if mode in ('empty', 'provider') else ''))
+                    result = subprocess.run(['sh','-c',script,'mock',mode], cwd=d,
+                                            capture_output=True, timeout=3)
+                    ok = mode in ('ok', 'provider')
+                    self.assertEqual(result.returncode == 0, ok, result.stderr)
+                    self.assertEqual((root/'marker').exists(), ok)
+                    self.assertEqual((root/'.start_error').exists(), not ok)
+
     def test_direct_boot(self):
         boot = self.files['starts/bfstart.sh'].decode()
         block = boot[boot.index('if [ -n "$direct_slot" ]; then'):].split('elif echo')[0]
@@ -18,9 +65,9 @@ class Preview(unittest.TestCase):
             slot = root/'configs/direct/a'
             slot.mkdir(parents=True)
             (slot.parent/'active').write_text('a\n')
-            (slot/'config.yaml').write_text('# unchanged\nport: 1234\n')
+            (slot/'config.yaml').write_text(PROFILE)
             (root/'direct.sh').write_bytes(self.files['menus/6_core_config.sh'])
-            script = '''CRASHDIR=$PWD TMPDIR=$PWD crashcore=meta
+            script = ENV + '''CRASHDIR=$PWD TMPDIR=$PWD crashcore=meta
 . ./direct.sh
 check_core() { core_config=legacy; }
 direct_select || exit 1
@@ -34,13 +81,13 @@ direct_select || exit 1
             (root / 'configs').mkdir()
             (root / 'direct.sh').write_bytes(self.files['menus/6_core_config.sh'])
             for name, body in {
-                'CrashCore.raw': 'test "$1" = -t && grep -q "^port:" "$5"',
+                'CrashCore.raw': 'test "$1" = -t && grep -q "^mixed-port:" "$5"',
                 'start.sh': 'echo "$1" >> events; [ "$1" = start ] || exit 0; '
                             'if [ -f fail ]; then rm fail; exit 1; fi; echo ok >crash_start_time'
             }.items():
                 (root / name).write_text('#!/bin/sh\n' + body + '\n')
                 (root / name).chmod(0o700)
-            script = r'''
+            script = ENV + r'''
 CRASHDIR=$PWD TMPDIR=$PWD BINDIR=$PWD crashcore=meta
 pidof() { return 0; }
 curl() {
@@ -62,18 +109,24 @@ set_core_config
             url = 'https://example.org/a?token=private&b=1'
             active = root/'configs/direct/active'
             candidate = root/'candidate'
+            lock = root/'direct.lock'
+            lock.mkdir()
+            (lock/'owner').write_text('999999999\n')
             run('http://example.org', False)
             run(url, False)
-            candidate.write_text('port: 1234\n# preserve this\n')
+            candidate.write_text(PROFILE)
             run(url)
             self.assertEqual((active.parent/'a/config.yaml').read_bytes(), candidate.read_bytes())
             self.assertEqual((active.parent/'a/url').stat().st_mode & 0o777, 0o600)
             run()
             self.assertIn(url, (root/'request').read_text())
-            for invalid in ('', 'broken'):
+            for invalid in ('', 'broken', 'mixed-port: 7890\n', PROFILE.replace(':1053', ':53'),
+                            PROFILE.replace('device: utun', 'device: wrong'),
+                            PROFILE.replace('enable: true', 'enable: false'),
+                            PROFILE.replace('9999', '9090'), PROFILE + 'redir-port: 7892\n'):
                 candidate.write_text(invalid)
                 run('', False)
-            candidate.write_text('port: 4321\n')
+            candidate.write_text(PROFILE + '# revised\n')
             (root/'full').touch()
             run('', False)
             (root/'full').unlink()
