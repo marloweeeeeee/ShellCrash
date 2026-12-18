@@ -287,6 +287,8 @@ def build(permanent=False, panel_v2=False):
                 item = tarfile.TarInfo(path)
                 item.size = len(data)
                 item.mode = 0o755 if path in SCRIPTS or path in ("panel.sh","web/cgi-bin/profile") else 0o644
+                if panel_v2 and path in panel_v2_build.STATIC_WEB:
+                    item.mtime = panel_v2_build.static_mtime()
                 archive.addfile(item, io.BytesIO(data))
     payload = buf.getvalue()
     with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as check:

@@ -2,7 +2,8 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light"><title>LAOBAI HOME · 家庭网络</title>
-<link rel="stylesheet" href="style.css"></head><body>
+<meta name="shellcrash-panel-version" content="@PANEL_VERSION@">
+<link rel="stylesheet" href="style.css?v=@PANEL_VERSION@"></head><body>
 <svg aria-hidden="true" style="position:absolute;width:0;height:0" xmlns="http://www.w3.org/2000/svg"><defs>
 <symbol id="ico-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/></symbol>
 <symbol id="ico-nodes" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7 8l4 8m6-8-4 8"/></symbol>
@@ -39,4 +40,33 @@
 <nav aria-label="面板导航"><button type="button" data-tab="overview"><svg class="i"><use href="#ico-home"/></svg>首页</button><button type="button" data-tab="pool"><svg class="i"><use href="#ico-nodes"/></svg>节点</button><button type="button" data-tab="manage"><svg class="i"><use href="#ico-manage"/></svg>管理</button></nav>
 <dialog id="dialog" aria-labelledby="sheet-title"><div class="sheet"><div class="sheet-head"><h2 id="sheet-title"></h2><button type="button" class="close" id="close" aria-label="关闭">×</button></div><p class="lede" id="sheet-note"></p><div id="sheet-content"></div><div class="actions" id="sheet-actions"></div></div></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
-<script src="app.js" defer></script></body></html>
+<script src="app.js?v=@PANEL_VERSION@" defer></script>
+<script>
+(function () {
+  function stalePage() {
+    var meta = document.querySelector('meta[name="shellcrash-panel-version"]');
+    if (meta && document.documentElement.getAttribute('data-panel-boot') === meta.content) return;
+    if (document.getElementById('panel-boot-error')) return;
+    var hint = document.createElement('div');
+    hint.id = 'panel-boot-error';
+    hint.setAttribute('role', 'alert');
+    hint.style.cssText = 'margin:12px;padding:12px;border:1px solid #8b4a26;background:#fff8ee;color:#41240f;font:16px sans-serif';
+    var msg = document.createElement('p');
+    msg.textContent = '面板资源没有匹配当前版本，或脚本未加载。请刷新页面。';
+    var retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = '刷新页面';
+    retry.onclick = function () {
+      var next = new URL(window.location.href);
+      next.searchParams.set('panel-refresh', String(Date.now()));
+      window.location.replace(next.href);
+    };
+    hint.appendChild(msg);
+    hint.appendChild(retry);
+    document.body.insertBefore(hint, document.body.firstChild);
+    var controls = document.querySelectorAll('main, nav');
+    for (var i = 0; i < controls.length; i++) controls[i].hidden = true;
+  }
+  document.addEventListener('DOMContentLoaded', stalePage);
+}());
+</script></body></html>

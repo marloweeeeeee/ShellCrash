@@ -1,4 +1,4 @@
-# 手机面板 v2：v0.4.6 永久预览
+# 手机面板 v2：v0.4.7 永久预览
 
 从已实机使用的 7be6e9e 局域网版继续开发。新面板编译进 **单独的永久预览包**；
 不修改路由器安装、启动或回退脚本，也不替换已验收的 v0.4.5 包。Muse 先离线审核，再走原有永久管理器的暂存和升级路径。老弟不直接部署。
@@ -8,10 +8,15 @@ python3 -B be6500/build.py --panel-v2
 python3 -B be6500/test_panel_v2_build.py
 ```
 
-产物 `dist/ShellCrash-BE6500Pro-v0.4.6-permanent-preview.tar.gz` 保留永久管理器 ABI 1。原命令
+产物 `dist/ShellCrash-BE6500Pro-v0.4.7-permanent-preview.tar.gz` 保留永久管理器 ABI 1。原命令
 `--permanent` 仍生成 7be6e9e 的 v0.4.5 局域网包，摘要
 `82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701`。
 把新版暂存作候选，沿原版已验收的回退流程升级；**不要重新 provision、不要重装原版**。
+
+v0.4.7 专修缓存串版：构建时让 CSS、JS 的 URL 随包版本变化，HTML 与脚本双向确认启动版本，
+并给 HTML 和两份静态资源保留确定性、随版本递增的文件时间，供 uhttpd 的 Last-Modified 重新验证。
+脚本未加载或页面与脚本错配时显示刷新入口，CGI 不通或超时可重试。未更改 uhttpd、CGI 协议或永久管理器。
+上机后请在保留旧缓存的 iPhone 上先做普通刷新，不先清网站数据。
 
 ## 界面和安全边界
 

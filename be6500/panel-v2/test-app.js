@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { createApi, applySelected, applyMode, poolFor, measurePool, init, validUrl } = require('./app');
+const { createApi, applySelected, applyMode, poolFor, measurePool, init, validUrl, PANEL_VERSION } = require('./app');
 const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
 const status = { slot:'a', running:true, applied_at:1760000000, can_rollback:true };
 const groups = [
@@ -66,6 +66,20 @@ async function transport() {
     e=>e.code==='failed' && !e.message.includes('PRIVATE'));
   await assert.rejects(createApi((_u,o)=>new Promise((_,reject)=>
     o.signal.addEventListener('abort',()=>reject(Error('aborted')))),{deadline:()=>2})('status'),{code:'timeout'});
+  // Cancellation is optional at the transport level, never for the caller's
+  // deadline: test both a stalled response and a stalled JSON body.
+  for (const headersArrive of [false,true]) {
+    let signal, requests = 0;
+    await assert.rejects(createApi((_u,o)=>{
+      requests++;
+      signal = o.signal;
+      const stalled = new Promise(()=>{});
+      return headersArrive ? json(stalled) : stalled;
+    },{deadline:()=>5})('status'),{code:'timeout'});
+    assert.equal(requests,1);
+    assert.equal(signal.aborted,true);
+  }
+
 }
 
 async function operations() {
@@ -133,8 +147,12 @@ class El {
     this.classList={add:()=>{}};
   }
   append(...items) { this.children.push(...items); }
+  appendChild(item) { this.append(item); }
+  insertBefore(item,ref) { this.children.splice(ref ? this.children.indexOf(ref) : this.children.length,0,item); }
+  get firstChild() { return this.children[0] || null; }
   replaceChildren(...items) { this.children=items; }
   setAttribute(k,v) { this.attrs[k]=v; }
+  getAttribute(k) { return this.attrs[k] ?? null; }
   removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(k,v) { this.handlers[k]=v; }
   showModal() { this.open=true; }
@@ -142,7 +160,7 @@ class El {
   click() { if(!this.disabled) this.onclick?.(); }
   all() { return [this,...this.children.flatMap(x=>x.all())]; }
 }
-async function ui() {
+function fakePage() {
   const allIds=['overview','pool','manage','groups','nodes','filter','target','measure','actual-mode',
     'mode-hint','sync-time','dialog','sheet-title','sheet-note','sheet-content','sheet-actions','close','toast',
     'run-state','reload','rules-time','group-count','node-count','panel-error','subscription-url','subscription-apply'];
@@ -152,8 +170,96 @@ async function ui() {
     mode:['direct','rule','global'], tab:['overview','pool','manage'],
     action:['rules','sync','rollback','core','status']
   })) lists['[data-'+kind+']']=keys.map(v=>{ const e=new El('button');e.dataset[kind]=v;return e; });
-  const doc={getElementById:id=>ids[id],querySelectorAll:q=>lists[q]||[],createElement:t=>new El(t),
-    createElementNS:(_,t)=>new El(t)};
+  const doc = {
+    body: new El('body'), documentElement: new El('html'), meta: new El('meta'),
+    getElementById(id) { return ids[id] || this.body.all().find(el=>el.id === id); },
+    querySelector(q) { return q === 'meta[name="shellcrash-panel-version"]' ? this.meta : null; },
+    querySelectorAll:q=>lists[q]||[], createElement:t=>new El(t), createElementNS:(_,t)=>new El(t)
+  };
+  doc.meta.setAttribute('content',PANEL_VERSION);
+  return { doc, ids, lists };
+}
+const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
+
+async function startup() {
+  assert.equal(PANEL_VERSION,'0.4.7-permanent-preview');
+  for (const issue of ['stale-html','missing-meta','missing-control','no-fetch','embedded']) {
+    const { doc, ids } = fakePage();
+    let requests = 0, refreshes = 0;
+    const win = { fetch:async()=>{requests++;throw Error();}, location:{reload:()=>refreshes++} };
+    win.top = win.self = win;
+    if (issue === 'stale-html') doc.meta.setAttribute('content','0.4.6-permanent-preview');
+    if (issue === 'missing-meta') doc.meta = null;
+    if (issue === 'missing-control') delete ids.reload;
+    if (issue === 'no-fetch') delete win.fetch;
+    if (issue === 'embedded') win.top = {};
+    assert.equal(init(doc,win),null,issue);
+    assert.equal(doc.documentElement.getAttribute('data-panel-boot'),null,issue);
+    assert.equal(requests,0,issue);
+    const warning=doc.getElementById('panel-boot-error');
+    if (issue === 'embedded') {
+      assert.equal(warning,undefined);
+      continue;
+    }
+    assert.equal(warning.getAttribute('role'),'alert',issue);
+    assert.ok(warning.children[0].textContent.includes('尚未连接路由器'),issue);
+    assert.equal(warning.children[1].textContent,'刷新页面',issue);
+    warning.children[1].click();
+    assert.equal(refreshes,1,issue);
+  }
+
+  // Failure followed by user-initiated reads. The route fixture is on plain
+  // HTTP and exposes no secure-only APIs. Never retry via a write.
+  const { doc, ids } = fakePage();
+  const calls = [];
+  let resolveLate;
+  let behavior = 'stall';
+  const win = {
+    isSecureContext:false, location:{protocol:'http:'},
+    fetch:async(url,opts)=>{
+      assert.equal(doc.documentElement.getAttribute('data-panel-boot'),PANEL_VERSION);
+      const op=url.split('?')[1];
+      calls.push([op,opts.body]);
+      if (behavior === 'stall') return new Promise(resolve=>{resolveLate=resolve;});
+      if (behavior === 'network') throw Error('PRIVATE ERROR');
+      if (op === 'status') return json(status);
+      if (op === 'groups' && behavior === 'group-failure') return json({error:'busy'},409);
+      if (op === 'groups') return json({groups});
+      if (op === 'mode') return json({error:'invalid'},400); // old CGI: not an outage
+      throw Error('unexpected '+op);
+    }
+  };
+  win.self = win.top = win;
+  const boot=init(doc,win,{deadline:()=>10});
+  assert.equal(doc.documentElement.getAttribute('data-panel-boot'),PANEL_VERSION);
+  assert.equal(ids.reload.disabled,true);
+  await boot.ready;
+  assert.equal(ids['panel-error'].hidden,false);
+  assert.match(ids['panel-error'].textContent,/读取运行状态超时.*刷新/);
+  assert.equal(ids.reload.disabled,false);
+  behavior = 'network';
+  await ids.reload.onclick();
+  assert.match(ids['panel-error'].textContent,/未能连接面板接口.*刷新/);
+  assert.ok(!ids['panel-error'].textContent.includes('PRIVATE'));
+  behavior = 'group-failure';
+  await ids.reload.onclick();
+  assert.match(ids['panel-error'].textContent,/暂时读不到策略组.*刷新/);
+  assert.equal(ids['run-state'].textContent,'定制版运行中');
+  behavior = 'ok';
+  await ids.reload.onclick();
+  assert.equal(ids['panel-error'].hidden,true);
+  assert.equal(ids['actual-mode'].textContent,'模式未知');
+  resolveLate(json({...status,running:false}));
+  await flush();
+  assert.equal(ids['run-state'].textContent,'定制版运行中','late timed-out result is ignored');
+  assert.deepEqual(calls,[
+    ['status',''],['status',''],['status',''],['groups',''],['mode',''],
+    ['status',''],['groups',''],['mode','']
+  ]);
+}
+
+async function ui() {
+  const { doc, ids, lists } = fakePage();
   const calls=[];
   const state=structuredClone(groups);
   let mode='rule', supported=false;
@@ -177,7 +283,6 @@ async function ui() {
     throw Error('unexpected '+op);
   }};
   win.top=win.self=win;
-  const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
   await init(doc,win).ready;
   assert.equal(ids['run-state'].textContent,'定制版运行中');
   assert.equal(ids['actual-mode'].textContent,'模式未知');
@@ -238,6 +343,7 @@ async function ui() {
 (async()=>{
   await transport();
   await operations();
+  await startup();
   await ui();
   console.log('panel-v2 API, confirmed operations and DOM contract tests passed');
 })().catch(err=>{console.error(err);process.exitCode=1;});

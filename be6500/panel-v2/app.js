@@ -2,6 +2,7 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
+  const PANEL_VERSION = '0.4.7-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
@@ -111,8 +112,7 @@
     return async (op, item) => {
       const body = bodyFor(op, item);
       const cancel = new AbortController();
-      const timer = setTimeout(() => cancel.abort(), deadline(op));
-      try {
+      async function request() {
         const response = await fetchFn(endpoint + op, {
           method: 'POST', headers: { 'Content-Type': 'application/x-shellcrash' },
           body, credentials: 'omit', cache: 'no-store', redirect: 'error',
@@ -120,8 +120,7 @@
         });
         let data;
         try { data = await response.json(); }
-        catch (err) {
-          if (cancel.signal.aborted) throw fail('timeout');
+        catch (_) {
           if (response.status === 403) throw fail('forbidden');
           throw fail('malformed');
         }
@@ -131,11 +130,34 @@
           throw fail(code);
         }
         return normalize(op, data);
-      } catch (err) {
+      }
+      // Enforce the deadline even if Safari leaves fetch or JSON body pending
+      // after cancellation. Abort is still requested; never retry a write here.
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(fail('timeout'));
+          cancel.abort();
+        }, deadline(op));
+      });
+      try { return await Promise.race([request(), timeout]); }
+      catch (err) {
         if (err && err.code && own(errors, err.code)) throw err;
-        throw fail(cancel.signal.aborted ? 'timeout' : 'network');
+        throw fail('network');
       } finally { clearTimeout(timer); }
     };
+  }
+
+  function readError(op, err) {
+    const subject = op === 'status' ? '运行状态' : '策略组';
+    const retry = '请点右上角「刷新」重读。';
+    switch (err && err.code) {
+      case 'timeout': return '读取' + subject + '超时。' + retry;
+      case 'network': return '未能连接面板接口，没读到' + subject + '。' + retry;
+      case 'malformed': return '面板接口返回异常，没读到' + subject + '。' + retry;
+      case 'forbidden': return errors.forbidden;
+      default: return '暂时读不到' + subject + '。' + retry;
+    }
   }
 
   // Ask the same authoritative group list before writes and once after all writes;
@@ -224,21 +246,52 @@
     return { total, passed };
   }
 
-  function init(doc, win) {
+  function bootFailure(doc, win, message) {
+    const host = doc.body;
+    if (!host || doc.getElementById('panel-boot-error')) return;
+    const region = doc.createElement('div');
+    region.id = 'panel-boot-error';
+    region.setAttribute('role', 'alert');
+    const text = doc.createElement('p');
+    text.textContent = message;
+    const retry = doc.createElement('button');
+    retry.type = 'button';
+    retry.textContent = '刷新页面';
+    retry.onclick = () => win.location.reload();
+    region.appendChild(text);
+    region.appendChild(retry);
+    host.insertBefore(region, host.firstChild);
+  }
+
+  function init(doc, win, apiOptions = {}) {
+    // Keep CGI use and even the refresh control restricted to a top-level page.
+    if (win.top !== win.self) return null;
     const $ = id => doc.getElementById(id);
     const required = [
       'overview','pool','manage','groups','nodes','filter','target','measure',
       'actual-mode','mode-hint','sync-time','dialog','sheet-title','sheet-note',
-      'sheet-content','sheet-actions','close','toast'
+      'sheet-content','sheet-actions','close','toast','reload','run-state','panel-error'
     ];
-    if (required.some(id => !$(id)) || !win.fetch || win.top !== win.self) return null;
-    const api = createApi(win.fetch.bind(win));
+    const meta = doc.querySelector('meta[name="shellcrash-panel-version"]');
+    if (!doc.documentElement || !meta || meta.getAttribute('content') !== PANEL_VERSION ||
+        required.some(id => !$(id))) {
+      bootFailure(doc, win, '面板页面与脚本版本不一致或页面未载完整，尚未连接路由器。请刷新页面。');
+      return null;
+    }
+    if (typeof win.fetch !== 'function' || typeof AbortController !== 'function' ||
+        typeof TextEncoder !== 'function' || typeof $('groups').replaceChildren !== 'function' ||
+        typeof Promise.allSettled !== 'function') {
+      bootFailure(doc, win, '当前浏览器缺少面板所需功能，尚未连接路由器。请换新版 Safari 或其他新版浏览器。');
+      return null;
+    }
+    const api = createApi(win.fetch.bind(win), apiOptions);
     const modes = [...doc.querySelectorAll('[data-mode]')];
     const tabs = [...doc.querySelectorAll('[data-tab]')];
     const actions = [...doc.querySelectorAll('[data-action]')];
     const dialog = $('dialog');
     let status = null, groups = [], tab = 'overview', target = null;
     let currentMode = null, modeWritable = false, groupReady = false, busy = false, timer;
+    let readIssue = null;
     let results = new Map();
 
     function el(type, css, str) {
@@ -268,10 +321,9 @@
       clearTimeout(timer);
       set('toast', message);
       $('toast').hidden = !message;
-      if ($('panel-error')) {
-        set('panel-error', bad ? message : '');
-        $('panel-error').hidden = !bad;
-      }
+      const alert = bad ? message : readIssue;
+      set('panel-error', alert || '');
+      $('panel-error').hidden = !alert;
       if (!persist && !bad && message) timer =
         (win.setTimeout || setTimeout)(() => $('toast').hidden = true, 4500);
     }
@@ -410,7 +462,7 @@
       groupReady = false;
       let issue = null;
       try { status = await api('status'); }
-      catch (err) { status = null; issue = err; }
+      catch (err) { status = null; issue = readError('status', err); }
       if (status?.running !== true) {
         groups = [];
         currentMode = status?.mode || null;
@@ -420,10 +472,11 @@
         const [list, mode] = await Promise.allSettled([api('groups'), api('mode')]);
         groups = list.status === 'fulfilled' ? list.value : [];
         groupReady = list.status === 'fulfilled';
-        if (!groupReady) issue = list.reason;
+        if (!groupReady) issue = readError('groups', list.reason);
         modeWritable = mode.status === 'fulfilled';
         currentMode = modeWritable ? mode.value : status.mode;
       }
+      readIssue = issue;
       render();
       return issue;
     }
@@ -536,7 +589,7 @@
         sheet(core ? 'Mihomo 内核' : '运行状态',
           core ? '只读检查，不下载、不升级。' : '只显示后端实际返回的状态，不推测回退原因。',
           statusDetails(core,coreVersion));
-        note(issue ? (core ? '未读到内核版本，请检查当前接口。' : errors[issue.code] || errors.status) : '', Boolean(issue));
+        note(issue ? (core ? '未读到内核版本，请检查当前接口。' : issue) : '', Boolean(issue));
       });
     }
     function syncOrRollback(op, item) {
@@ -580,20 +633,21 @@
       field.form?.addEventListener('submit', event => { event.preventDefault(); apply.click(); });
     }
     $('close').onclick = closeSheet;
-    if ($('reload')) $('reload').onclick = () => task('正在读取路由器状态…', async () => {
-      const issue = await reload();
-      note(issue ? errors[issue.code] || errors.status : '状态已重新读取。',Boolean(issue));
-    });
+    function readPanel(successMessage) {
+      return task('正在读取路由器状态…', async () => {
+        const issue = await reload();
+        note(issue || successMessage, Boolean(issue));
+      });
+    }
+    $('reload').onclick = () => readPanel('状态已重新读取。');
+    doc.documentElement.setAttribute('data-panel-boot', PANEL_VERSION);
     navigate('overview');
-    const ready = task('正在读取路由器状态…', async () => {
-      const issue = await reload();
-      note(issue ? errors[issue.code] || errors.status : '',Boolean(issue));
-    });
+    const ready = readPanel('');
     return { ready };
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { createApi, applySelected, applyMode, poolFor, measurePool, init, labels, validUrl };
+    module.exports = { createApi, applySelected, applyMode, poolFor, measurePool, init, labels, validUrl, PANEL_VERSION };
   } else if (root.document) {
     if (root.document.readyState === 'loading') {
       root.document.addEventListener('DOMContentLoaded', () => init(root.document, root), { once: true });

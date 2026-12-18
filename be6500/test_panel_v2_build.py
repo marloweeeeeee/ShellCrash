@@ -30,6 +30,17 @@ class PanelV2Build(unittest.TestCase):
                                              "web/index.html", "web/style.css", "web/app.js",
                                              "web/cgi-bin/profile"})
                     self.assertEqual(b.extractfile("be6500-permanent.abi").read(), b"1\n")
+                    v = panel_v2_build.VERSION.encode()
+                    page = b.extractfile("web/index.html").read()
+                    self.assertIn(b'name="shellcrash-panel-version" content="' + v + b'"', page)
+                    self.assertIn(b'href="style.css?v=' + v + b'"', page)
+                    self.assertIn(b'src="app.js?v=' + v + b'"', page)
+                    self.assertIn(b'data-panel-boot', page)
+                    self.assertNotIn(b'@PANEL_VERSION@', page)
+                    self.assertGreater(panel_v2_build.static_mtime(), 0)
+                    for name in panel_v2_build.STATIC_WEB:
+                        self.assertEqual(b.getmember(name).mtime, panel_v2_build.static_mtime())
+                        self.assertEqual(a.getmember(name).mtime, 0)
                     self.assertIn(b"0.0.0.0:9998", b.extractfile("panel.sh").read())
                     self.assertEqual(b.getmember("web/cgi-bin/profile").mode, 0o755)
                     cgi = b.extractfile("web/cgi-bin/profile").read()
