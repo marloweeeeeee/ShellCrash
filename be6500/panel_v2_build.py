@@ -4,7 +4,7 @@ from pathlib import Path
 
 import permanent_build
 
-VERSION = "0.4.10-permanent-preview"
+VERSION = "0.4.11-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
 
@@ -17,6 +17,31 @@ def static_mtime():
     if not all(0 <= v < 1000 for v in (major, minor, patch)):
         raise ValueError("Panel version outside deterministic mtime range")
     return timegm((2026, 12, 1, 0, 0, 0)) + major * 1000000 + minor * 1000 + patch
+
+
+def tune_runtime(files, src):
+    replace = permanent_build.replace
+    files["libs/net-tune.sh"] = (src.parent / "net-tune.sh").read_bytes()
+    bf = files["starts/bfstart.sh"].decode()
+    # Managed bundles require a direct slot. No legacy conversion or PAC.
+    a = bf.index("set_udp_buffer_limit() {")
+    b = bf.index("#执行条件任务", a)
+    bf = replace(bf, bf[a:b], '# Managed startup uses the local readiness gate.\n')
+    a = bf.index('elif echo "$crashcore"')
+    b = bf.index('#检查下载cnip', a)
+    bf = replace(bf, bf[a:b], 'else\n    exit 1\nfi\n')
+    files["starts/bfstart.sh"] = bf.encode()
+    for name in ("starts/singbox_check.sh", "starts/singbox_modify.sh",
+                 "starts/singbox_config_check.sh", "menus/providers_singbox.sh",
+                 "singbox_providers.list"):
+        del files[name]
+    af = files["starts/afstart.sh"].decode()
+    marker = 'date +%s >"$TMPDIR"/crash_start_time'
+    files["starts/afstart.sh"] = replace(af, marker,
+        'sh "$CRASHDIR/libs/net-tune.sh" apply || :\n\t' + marker).encode()
+    start = files["start.sh"].decode()
+    files["start.sh"] = replace(start, 'stop)\n    logger',
+        'stop)\n    sh "$CRASHDIR/libs/net-tune.sh" restore || :\n    logger').encode()
 
 
 def collect_panel_v2(permanent, source=None):
@@ -51,6 +76,19 @@ def collect_panel_v2(permanent, source=None):
     end = body.index("        *) exit 1 ;;", start)
     body = permanent_build.replace(body, body[start:end], '        measure) measure_node ;;\n')
     body = permanent_build.replace(body, "    query_nodes() {", (src / "measure.sh").read_text() + "    query_nodes() {")
+    # Identical, active and healthy: avoid spawning a second Mihomo to
+    # revalidate bytes already in use. Any discrepancy takes the full path.
+    marker = '    [ -s "$file_tmp" ] && "$core" -t'
+    body = permanent_build.replace(body, marker, '''    if [ "$2" != rollback ] && [ -n "$direct_slot" ] &&
+        [ -s "$TMPDIR/crash_start_time" ] && [ ! -e "$CRASHDIR/.start_error" ] &&
+        cmp -s "$file_tmp" "$core_config" && cmp -s "$file_tmp" "$TMPDIR/config.yaml" &&
+        [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] &&
+        direct_preflight "$file_tmp" && direct_ready; then
+        echo "配置未变。"
+        exit 0
+    fi
+''' + marker)
     files[menu] = (body + "\n" + (src / "control.sh").read_text()
                    + "\n" + (src / "core-check.sh").read_text()).encode()
+    tune_runtime(files, src)
     return files

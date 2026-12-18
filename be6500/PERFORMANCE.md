@@ -44,3 +44,13 @@ sh /tmp/perf-rmem-ab.sh --temporary-rmem
 - 约消耗 1 GB 流量。路由器本机 HTTP 代理 127.0.0.1:7890，每轮新起 curl 单连接，顺序 AB、BA、AB、BA、AB。只比较本次内部的成对差异。代理如复用外层连接，无法保证每次都是新的外层 TCP，结果仅说明当前部署下的效果。
 - 每个 B 下载完成立即恢复，正常退出、curl 报错、HUP/INT/TERM 均尝试恢复并回读。SIGKILL、系统异常或外部改值不能保证恢复。若未见 verified_rmem_max=212992，先查 cat /proc/sys/net/core/rmem_max。确认进程已退出、仅本实验改成 4194304 且无人并行调参时，才可用 echo 212992 > /proc/sys/net/core/rmem_max 恢复并复查。出现第三方数值不覆盖。异常残留锁只在确认实验已结束后用 rmdir /tmp/sc-perf-rmem.lock 清理。
 - 回报十次原始结果、B_faster、median_change 和最终读值。建议至少 4/5 同向且中位提升超过 10% 再复测，未达则保持默认。即使达标也不持久化，先跨时段验证。若无提升且有节点主机访问授权，优先在节点发送侧观察对应连接的 RTT、重传、rwnd_limited 增量及同源直下速度，不在路由器安装 ss。
+
+## v0.4.11 运行包
+
+直接构建 python3 -B be6500/build.py --panel-v2。只升级运行包，旧版独立采样与 A/B 脚本不参与启动，运行新版时无需执行。
+
+- 就绪门禁通过后，永久版在 MemAvailable 至少 128 MiB 时按原厂实测值逐项提高上限。core/rmem_max 和 wmem_max 从 212992 到 4 MiB，tcp_rmem 最大值从 6 到 12 MiB，tcp_wmem 最大值从 4 到 8 MiB。保留最小值、默认值与自动调优开关。非基线值不覆盖。不再调用上游同时拉高默认值的 UDP 开关。
+- 以上参数对全系统生效，适用于需要更大缓冲的新连接。上限并非预分配，重载时内存消耗可能增加。正常 start.sh stop 按本次修改标记恢复，第三方改过的值保留。异常杀进程、绕过 stop 或卸载挂载前未恢复时可能残留至重启。没有改写持久 sysctl 文件。
+- 如需立即恢复并暂停本次挂载的调优，执行 sh /data/other_vol/ShellCrash/libs/net-tune.sh disable。此命令不重启服务。重新挂载本版后会重新判断。退回旧程序包前可先执行 disable。出现写入失败时核对实际值。
+- 移除外部 ping 启动等待，仍由本地端口、TUN、控制器与 provider 门禁决定是否接管。移除旧转换分支及五个 sing-box 文件。刷新完全相同且健康的运行配置时免去重复内核校验，配置变化仍走原校验链。
+- 不改分组、DNS、嗅探、电视绕过、面板呈现、防火墙或原版。未测定吞吐收益。

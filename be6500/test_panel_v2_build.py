@@ -29,10 +29,14 @@ class PanelV2Build(unittest.TestCase):
                                  "82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701")
                 with tarfile.open(old, "r:gz") as a, tarfile.open(new, "r:gz") as b:
                     self.assertEqual(set(b.getnames()) - set(a.getnames()),
-                                     {"libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua"})
-                    delta = {name for name in a.getnames()
+                                     {"libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh"})
+                    self.assertEqual(set(a.getnames()) - set(b.getnames()), {
+                        "starts/singbox_check.sh", "starts/singbox_modify.sh",
+                        "starts/singbox_config_check.sh", "menus/providers_singbox.sh",
+                        "singbox_providers.list"})
+                    delta = {name for name in set(a.getnames()) & set(b.getnames())
                              if a.extractfile(name).read() != b.extractfile(name).read()}
-                    self.assertEqual(delta, {"be6500.version", "menus/6_core_config.sh",
+                    self.assertEqual(delta, {"start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
                                              "web/index.html", "web/style.css", "web/app.js",
                                              "web/cgi-bin/profile", "libs/nodes.lua"})
                     self.assertEqual(b.extractfile("be6500-permanent.abi").read(), b"1\n")
@@ -62,6 +66,43 @@ class PanelV2Build(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(new.read_bytes()).hexdigest(), digest)
             finally:
                 build.OUT = prior
+
+    def test_unchanged_avoids_second_core(self):
+        files = panel_v2_build.collect_panel_v2(permanent_build.collect_permanent(build.collect()))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'menu').write_bytes(files['menus/6_core_config.sh'])
+            for name in ('start.sh', 'starts/bfstart.sh', 'starts/afstart.sh', 'libs/net-tune.sh'):
+                subprocess.run(['sh','-n'], input=files[name], check=True)
+            self.assertNotIn(b'set_udp_buffer_limit', files['starts/bfstart.sh'])
+            self.assertIn(b'net-tune.sh" restore', files['start.sh'])
+            self.assertIn(b'net-tune.sh" apply', files['starts/afstart.sh'])
+            script = r'''
+set -e
+CRASHDIR=$PWD TMPDIR=$PWD BINDIR=$PWD crashcore=meta
+mkdir -p configs/direct/a
+printf 'a\n\n100\n' >configs/direct/active
+echo contents >configs/direct/a/config.yaml
+echo https://fixture.invalid/a >configs/direct/a/url
+echo 100 >crash_start_time
+printf '#!/bin/sh\necho validate >>calls\nexit 1\n' >CrashCore
+chmod +x CrashCore
+. ./menu
+direct_preflight() { return 0; }
+direct_ready() { [ ! -f offline ]; }
+curl() { cat >/dev/null; cp download "$TMPDIR/direct.lock/download"; }
+cp configs/direct/a/config.yaml download
+cp download config.yaml
+permanent_direct_apply "" ""
+[ ! -f calls ]
+touch offline
+if permanent_direct_apply "" ""; then exit 1; fi
+rm offline
+echo changed >download
+if permanent_direct_apply "" ""; then exit 1; fi
+[ "$(wc -l <calls)" -eq 2 ]
+'''
+            subprocess.run(['sh','-c',script],cwd=d,check=True)
 
     def test_physical_nodes_and_nested_selectors(self):
         lua = shutil.which("lua")
