@@ -122,3 +122,27 @@ sh be6500/test-offline-profile-rehearsal.sh be6500/offline-profile-rehearsal.sh 
 
 此演练没有启动、切换、应用或恢复服务。离线通过仅表示所用核心的配置校验返回成功，不代表路由器实机
 可用、provider 可达、重启可恢复或快照来源可信。继续沿用现有试装及人工审核分工。
+
+### ARM64 隔离能力预检（仅检查命名空间，不运行核心）
+
+开发侧候选为 [Debian trixie arm64 的 busybox-static](https://packages.debian.org/trixie/arm64/busybox-static/download)，
+版本 `1:1.37.0-6+b9`。不要把网页公布的同源摘要当作签名：用独立信任的 Debian archive keyring
+验证 trixie `InRelease`，用已验证元数据的 SHA-256 检查 `main/binary-arm64/Packages.xz`，
+再核对包索引中的架构、版本、文件名和 SHA-256，离线解包而非安装。已核对的这条链为：
+
+- `pool/main/b/busybox/busybox-static_1.37.0-6+b9_arm64.deb`：
+  `c833be48abfa16bc19c4966ec93e289ff1ce5d2f1476cad3a57bd105378cd15c`
+- 包内 `usr/bin/busybox`（AArch64 静态 ELF）：
+  `7d93682be37cf6ed46699f6fff546b80bf133cf8ec342c2d04bc23387f78bc34`
+
+BusyBox 的 [该版本源码](https://sources.debian.org/src/busybox/1:1.37.0-6/util-linux/unshare.c/) 和
+ARM64 可执行文件的帮助均显示支持 `-U/-r/-n/-p/-f`，但没有 `--kill-child`。
+实测 AMD64 同版本即使用 `-m --propagation unchanged` 也会尝试调用 mount 并报错；
+因此这条预检完全不传 `-m`，不挂载，也不声称验证了挂载隔离。
+
+`arm64-namespace-preflight.sh` 默认拒绝执行。开发侧可用经核验的 AMD64 同版本工具跑
+`sh be6500/test-arm64-namespace-preflight.sh be6500/arm64-namespace-preflight.sh /绝对路径/amd64-busybox 已核验的64位SHA256`。
+以后需要检查 ARM64 目标时，由实机审核方另行获准后，才使用 `--arm64 /绝对路径/arm64-busybox`。
+成功只表示被测内核中创建了独立的用户、网络和 PID 命名空间，挂载命名空间保持不变；
+检查不运行 Mihomo、不访问 URL、不创建目录、不改开机。QEMU 用户态最多确认 ARM 可执行文件的参数，
+开发机的成功也不能代替 BE6500 Pro 内核、tmpfs、chroot 或清理能力的实测。
