@@ -149,6 +149,7 @@ direct_apply() (
 
 direct_command() (
     case "$1" in
+        groups|select|measure) direct_nodes "$1" ;;
         status) direct_status ;;
         rollback) direct_apply "" rollback ;;
         refresh) direct_apply "" ;;
@@ -173,5 +174,38 @@ set_core_config() (
         r|R) direct_command rollback ;;
         '') direct_command refresh ;;
         *) direct_apply "$link" ;;
+    esac
+)
+direct_nodes() (
+    op=$1
+    case "$db_port" in ''|*[!0-9]*) exit 1 ;; esac
+    group= node=
+    if [ "$op" != groups ]; then
+        IFS= read -r group && IFS= read -r node || exit 1
+    fi
+    query_nodes() {
+        { printf '%s\n%s\n' "$group" "$node"; direct_api proxies; } |
+            lua "$CRASHDIR/libs/nodes.lua" "$1"
+    }
+    case "$op" in
+        groups) query_nodes groups ;;
+        select)
+            [ ! -d "$TMPDIR/direct.lock" ] || exit 1
+            pair=$(query_nodes select) || exit 1
+            path=$(printf '%s\n' "$pair" | head -n 1)
+            body=$(printf '%s\n' "$pair" | tail -n 1)
+            printf 'Authorization: Bearer %s\n' "$secret" |
+                curl -q -fsS --noproxy '*' --connect-timeout 1 --max-time 3 \
+                -H @- -H 'Content-Type: application/json' -X PUT -d "$body" \
+                "http://127.0.0.1:$db_port/proxies/$path" >/dev/null || exit 1
+            [ "$(query_nodes verify)" = ok ] || exit 1
+            echo '{"result":"selected"}' ;;
+        measure)
+            path=$(query_nodes measure) || exit 1
+            printf 'Authorization: Bearer %s\n' "$secret" |
+                curl -q -fsS --noproxy '*' --connect-timeout 1 --max-time 6 -H @- \
+                "http://127.0.0.1:$db_port/proxies/$path/delay?timeout=4000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" |
+                lua "$CRASHDIR/libs/nodes.lua" delay ;;
+        *) exit 1 ;;
     esac
 )

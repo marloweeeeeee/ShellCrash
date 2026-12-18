@@ -15,7 +15,7 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'scripts'
 OUT = ROOT / 'dist'
-NAME = 'ShellCrash-BE6500Pro-v0.4.0-preview.tar.gz'
+NAME = 'ShellCrash-BE6500Pro-v0.4.1-preview.tar.gz'
 ASSETS = ('cn_ip.txt', 'cn_ipv6.txt', 'clash_providers.list', 'singbox_providers.list')
 PUBLIC = 'dns_direct_domains.list fake_ip_filter.list servers.list servers_chs.list task_chs.list'
 SCRIPTS = """
@@ -195,14 +195,20 @@ hotupdate() { update_config; }
 
 ''')
     if path == 'starts/bfstart.sh':
-        data = replace_once(data, r'^#检查内核配置文件.*?(?=^#检查dashboard文件)', '''. "$CRASHDIR/menus/6_core_config.sh" || exit 1
+        data = replace_once(data, r'^#检查dashboard文件.*?^catpac +#[^\n]+$', '# Standalone panel; no dashboard or PAC writes')
+        data = replace_once(data, r'^#检查内核配置文件.*?(?=^# Standalone panel)', '''. "$CRASHDIR/menus/6_core_config.sh" || exit 1
 direct_select boot || exit 1
 [ -s "$core_config" ] || { echo "请先从菜单 6 导入完整配置"; exit 1; }
 ''')
         data = replace_once(data, r'^if echo "\$crashcore" \| grep -q .singbox.; then$', '''if [ -n "$direct_slot" ]; then
     [ "$crashcore" = meta ] || exit 1
     direct_preflight "$core_config" || exit 1
-    check_core || exit 1
+    if [ -f "$CRASHDIR/.trial" ]; then
+        # Never chmod or redownload a shared core.
+        [ -x "$BINDIR/CrashCore.raw" ] && ln -sf "$BINDIR/CrashCore.raw" "$TMPDIR/CrashCore" || exit 1
+    else
+        check_core || exit 1
+    fi
     direct_select boot || exit 1
     cp "$core_config" "$TMPDIR/direct.yaml.$$" &&
         mv -f "$TMPDIR/direct.yaml.$$" "$TMPDIR/config.yaml" || exit 1
@@ -227,7 +233,8 @@ elif echo "$crashcore" | grep -q 'singbox'; then''')
 
 def collect():
     files = {'version': (ROOT / 'version').read_bytes()}
-    files['be6500.version'] = b'0.4.0-preview\n'
+    files['be6500.version'] = b'0.4.1-preview\n'
+    files['libs/nodes.lua'] = (ROOT / 'be6500/nodes.lua').read_bytes()
     files['libs/provider_check.lua'] = (ROOT / 'be6500/provider_check.lua').read_bytes()
     for name in ('panel.sh', 'web/cgi-bin/profile', 'web/index.html', 'web/style.css', 'web/app.js'):
         files[name] = (ROOT / 'be6500' / name).read_bytes()

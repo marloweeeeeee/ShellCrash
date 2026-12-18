@@ -9,7 +9,78 @@ const errors = {
   invalid:'请检查链接格式和长度。', status:'无法读取状态，请检查试装服务。'
 };
 let state, busy = false;
+let groups=[],selected='',measuring=false;
+const timings=new Map();
+const current=()=>groups.find(g=>g.name===selected);
+function nodeControls(){
+  const inactive=busy||measuring||!current();
+  $('groups').disabled=inactive;
+  $('measure').disabled=inactive;
+  for(const b of $('choices').children)b.disabled=busy;
+}
+function showGroup(){
+  const g=current();
+  $('choices').replaceChildren();
+  if(!g)return;
+  $('nodeInfo').textContent='当前使用 '+g.now;
+  for(const name of g.choices){
+    const b=document.createElement('button'),label=document.createElement('span'),ms=document.createElement('small');
+    b.className='choice';
+    b.setAttribute('aria-pressed', String(name===g.now));
+    label.textContent=name;ms.textContent=timings.get(name)||'—';
+    b.append(label,ms);
+    b.onclick=async()=>{
+      if(busy||measuring||name===g.now)return;
+      busy=true;controls();note('正在切换节点…');
+      try{
+        await api('select',g.name+'\n'+name+'\n');
+        g.now=name;showGroup();note('已切换到 '+name);
+      }catch{note('切换未确认，请重新读取状态。',true);}
+      finally{busy=false;controls();}
+    };
+    $('choices').append(b);
+  }
+}
+async function loadGroups(){
+  try{
+    groups=state?.running?(await api('groups')).groups:[];
+    if(!Array.isArray(groups))throw Error();
+    groups=groups.filter(g=>Array.isArray(g.choices)&&g.choices.length);
+    if(!current())selected=groups[0]?.name||'';
+    $('groups').replaceChildren();
+    for(const g of groups){
+      const option=document.createElement('option');
+      option.textContent=g.name;option.value=g.name;$('groups').append(option);
+    }
+    $('groups').value=selected;
+    if(!groups.length)$('nodeInfo').textContent=state?.running?'没有可手动切换的策略组。':'内核未运行。';
+  }catch{
+    groups=[];$('groups').replaceChildren();
+    $('nodeInfo').textContent='无法读取策略组，请检查控制器连接。';
+  }
+  showGroup();
+}
+$('groups').onchange=()=>{selected=$('groups').value;showGroup();nodeControls();};
+$('measure').onclick=async()=>{
+  const g=current();
+  if(!g||busy||measuring)return;
+  busy=measuring=true;controls();let index=0;
+  const rows=Array.from($('choices').children);
+  for(const row of rows)row.lastChild.textContent='等待中';
+  async function worker(){
+    while(index<rows.length){
+      const i=index++, name=g.choices[i], out=rows[i].lastChild;
+      out.textContent='测试中…';
+      try{out.textContent=(await api('measure',g.name+'\n'+name+'\n')).delay+' ms';}
+      catch{out.textContent='未测得';}
+      timings.set(name,out.textContent);
+    }
+  }
+  try{await Promise.all([worker(),worker(),worker()]);}
+  finally{busy=measuring=false;controls();}
+};
 function controls() {
+  nodeControls();
   $('refresh').disabled = busy || !state?.slot;
   $('rollback').disabled = busy || !state?.can_rollback;
   $('apply').disabled = busy || !state;
@@ -58,6 +129,8 @@ async function run(op,body='') {
     $('time').textContent='—'; $('history').textContent='状态未知。';
     msg=(msg+' '+errors.status).trim();
   }
+  if(op!=="status")timings.clear();
+  await loadGroups();
   note(msg,failed); busy=false; controls();
 }
 if(window.top===window.self){

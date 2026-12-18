@@ -4,14 +4,19 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const html=readFileSync(__dirname+'/web/index.html','utf8');
 const ids=[...html.matchAll(/id="([^"]+)"/g)].map(m=>m[1]);
-const elements=Object.fromEntries(ids.map(id=>[id,{classList:{toggle(){},remove(){}}}]));
+function element(){
+  return {children:[],classList:{toggle(){},remove(){}},append(...items){this.children.push(...items);},
+    setAttribute(k,v){this[k]=v;},replaceChildren(){this.children=[];},get lastChild(){return this.children.at(-1);}};
+}
+const elements=Object.fromEntries(ids.map(id=>[id,element()]));
+let active=0, peak=0;
 const dialog={showModal(){this.open=true;},close(){this.open=false;}};
 const form={}, calls=[];
 let offline=false;
 const window={}; window.self=window.top=window;
 const context={
   window, TextEncoder,
-  document:{getElementById:id=>elements[id],querySelector:s=>s==='form'?form:dialog},
+  document:{createElement:element,getElementById:id=>elements[id],querySelector:s=>s==='form'?form:dialog},
   fetch:async (url,opts)=>{
     const op=url.split('?')[1];
     calls.push(op);
@@ -19,8 +24,14 @@ const context={
     assert.equal(opts.headers['Content-Type'],'application/x-shellcrash');
     assert.ok(!url.includes('private'));
     if(offline)throw Error('offline');
+    if(op==='measure'){
+      peak=Math.max(peak,++active); await new Promise(resolve=>setImmediate(resolve));active--;
+    }
+    if(op==='select')assert.equal(opts.body,'节点选择\n东京 & 1\n');
     if(op==='apply')assert.equal(opts.body,'https://example.org/private\n');
     return {ok:op!=='apply',json:async()=>({
+      groups:{groups:[{name:'节点选择',now:'A',choices:['A','东京 & 1','C','D']}]},
+      measure:{delay:52},select:{result:'selected'},
       status:{slot:'a',running:true,can_rollback:true,applied_at:1700000000},
       apply:{error:'validation'},refresh:{result:'unchanged'},rollback:{result:'applied'}
     })[op]};
@@ -32,10 +43,16 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve));
   await tick();
   assert.equal(elements.running.textContent,'运行中');
   elements.refresh.onclick();elements.refresh.onclick();await tick();
-  assert.deepEqual(calls,['status','refresh','status']);
+  assert.deepEqual(calls,['status','groups','refresh','status','groups']);
   assert.match(elements.message.textContent,/未变/);
   elements.url.value='http://example.org';form.onsubmit({preventDefault(){}});
-  assert.equal(calls.length,3);
+  assert.equal(calls.length,5);
+  assert.equal(elements.choices.children.length,4);
+  await elements.choices.children[1].onclick();
+  assert.equal(elements.choices.children[1]['aria-pressed'],'true');
+  await elements.measure.onclick();
+  assert.equal(peak,3);
+  assert.equal(elements.choices.children[2].lastChild.textContent,'52 ms');
   elements.url.value='https://example.org/private';form.onsubmit({preventDefault(){}});
   await tick();
   assert.equal(elements.url.value,'');

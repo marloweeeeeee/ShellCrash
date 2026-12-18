@@ -44,3 +44,12 @@ b{font-size:14px}small{font-size:12px}
 .row{align-items:stretch;flex-direction:column;gap:10px}
 p{font-size:14px}input{width:100%}strong{font-size:12px}
 }
+.head,.choice{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#groups{width:100%;margin:16px 0 4px;border:1px solid #cfdad7;border-radius:10px;padding:11px;background:white;color:inherit;font:inherit}
+#nodeInfo{font-size:13px;overflow-wrap:anywhere}
+#choices{margin-top:12px;max-height:340px;overflow:auto}
+.choice{width:100%;border-color:transparent;text-align:left;white-space:normal;padding:12px;font-weight:400}
+.choice span{overflow-wrap:anywhere}
+.choice small{margin:0;white-space:nowrap;font-variant-numeric:tabular-nums}
+.choice[aria-pressed=true]{background:#e2f4ed;color:#0c614e;font-weight:600}
+.choice[aria-pressed=true] span:before{content:"✓ ";color:#10715e}

@@ -17,7 +17,11 @@ CONTENT_LENGTH=${CONTENT_LENGTH:-0}
 case "$CONTENT_LENGTH" in ''|*[!0-9]*) bad ;; esac
 [ "$CONTENT_LENGTH" -le 4096 ] || bad
 case "$QUERY_STRING" in
-    status|refresh|rollback) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
+    select|measure)
+        IFS= read -r group && IFS= read -r node || bad
+        [ -n "$group" ] && [ -n "$node" ] || bad
+        [ "$(printf '%s\n%s\n' "$group" "$node" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad ;;
+    groups|status|refresh|rollback) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
     apply)
         IFS= read -r link || bad
         case "$link" in https://?*) ;; *) bad ;; esac
@@ -43,6 +47,15 @@ cd "$web/.." || deny
 [ -f be6500.version ] && [ -f menu.sh ] || deny
 # Discard request headers before starting service scripts. Never return raw output.
 run() { env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh profile "$1" 2>/dev/null; }
+case "$QUERY_STRING" in
+    groups|select|measure)
+        result=$(printf '%s\n%s\n' "$group" "$node" | run "$QUERY_STRING") ||
+            reply '503 Service Unavailable' '{"error":"nodes"}'
+        case "$result" in
+            '{"groups":'*'}'|'{"delay":'*'}'|'{"result":"selected"}') reply '200 OK' "$result" ;;
+            *) reply '503 Service Unavailable' '{"error":"nodes"}' ;;
+        esac ;;
+esac
 if [ "$QUERY_STRING" = status ]; then
     result=$(run status) || reply '503 Service Unavailable' '{"error":"status"}'
     case "$result" in '{"slot":'*'}') reply '200 OK' "$result" ;; *) reply '503 Service Unavailable' '{"error":"status"}' ;; esac

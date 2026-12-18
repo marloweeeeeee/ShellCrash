@@ -19,6 +19,69 @@ dns_redir_port=1053 db_port=9999 routing_mark=7894 crashcore=meta
 """
 
 class Preview(unittest.TestCase):
+    def test_node_api(self):
+        exe=shutil.which('lua') or shutil.which('texlua')
+        if not exe:
+            self.skipTest('Lua interpreter unavailable')
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/'libs').mkdir()
+            (root/'libs/nodes.lua').write_bytes(self.files['libs/nodes.lua'])
+            (root/'direct.sh').write_bytes(self.files['menus/6_core_config.sh'])
+            (root/'run.lua').write_text(r'''
+local file=arg[1]
+arg[1]=arg[2]
+package.loaded.cjson={
+  decode=function(s)
+    if s=='timing' then return {delay=63} end
+    local p={type='Selector',now=s,all={'A','东京 & 1'},secret='private'}
+    return {proxies={['自选 +']=p,auto={type='URLTest',all={'A'}}}}
+  end,
+  encode=function(t)
+    if t.groups then
+      assert(#t.groups==1 and t.groups[1].name=='自选 +' and not t.groups[1].secret)
+      return '{"groups":[]}'
+    end
+    if t.name then return '{"name":"'..t.name..'"}' end
+    return '{"delay":'..t.delay..'}'
+  end}
+dofile(file)
+''')
+            script=r'''
+CRASHDIR=$PWD TMPDIR=$PWD db_port=9999
+. ./direct.sh
+lua() { "$EXE" run.lua "$@"; }
+curl() {
+    cat >/dev/null
+    for v in "$@"; do last=$v; done
+    case "$last" in
+        */proxies) cat current ;;
+        */proxies/%E8%87%AA%E9%80%89%20%2B)
+            echo put >> requests
+            [ -e frozen ] || printf '东京 & 1' > current ;;
+        */proxies/%E4%B8%9C%E4%BA%AC%20%26%201/delay\?*) printf timing ;;
+        *) return 1 ;;
+    esac
+}
+direct_command "$1"
+'''
+            def run(op,ok=True,body='自选 +\n东京 & 1\n'):
+                r=subprocess.run(SHELL+['-c',script,'mock',op],input=body,text=True,
+                                 capture_output=True,env=dict(os.environ,EXE=exe),cwd=d,timeout=5)
+                self.assertEqual(r.returncode==0,ok,r.stderr+r.stdout)
+                if ok:
+                    return json.loads(r.stdout)
+            (root/'current').write_text('A')
+            run('groups')
+            run('select',False,'auto\nA\n')
+            run('select',False,'自选 +\nunknown\n')
+            self.assertFalse((root/'requests').exists())
+            (root/'frozen').touch()
+            run('select',False)
+            (root/'frozen').unlink()
+            self.assertEqual(run('select')['result'],'selected')
+            self.assertEqual(run('measure')['delay'],63)
+
     def test_panel(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)
@@ -30,6 +93,9 @@ class Preview(unittest.TestCase):
 [ "$1" = profile ] || exit 1
 echo "$2" >> calls
 case "$2" in
+    groups) echo '{"groups":[]}' ;;
+    select) echo '{"result":"selected"}' ;;
+    measure) echo '{"delay":37}' ;;
     status) echo '{"slot":"a","running":true,"applied_at":123,"can_rollback":true}' ;;
     apply) IFS= read -r input; echo "$input"; echo "$input" > received ;;
     refresh) echo "配置未变。" ;;
@@ -52,6 +118,8 @@ esac
                          dict(REQUEST_METHOD='GET'),dict(CONTENT_TYPE='text/plain'),
                          dict(REMOTE_ADDR='192.168.31.4')]:
                 request('refresh',code=403,**opts)
+            request('select','g\nx\nz\n',400)
+            request('measure','g\n\n',400)
             request('other',code=400)
             request('apply','https://example.org\nextra\n',400)
             request('apply','https://example.org/'+'a'*4096+'\n',400)
@@ -62,6 +130,9 @@ esac
             for doc in ('', str(root/'web'), str(root/'wrong')):
                 self.assertTrue(request('status',DOCUMENT_ROOT=doc,SCRIPT_FILENAME=str(cgi))['running'])
             self.assertTrue(request('status')['running'])
+            self.assertEqual(request('groups')['groups'],[])
+            self.assertEqual(request('select','策略\n节点\n')['result'],'selected')
+            self.assertEqual(request('measure','策略\n节点\n')['delay'],37)
             url='https://example.org/配置?token=private&v=1\n'
             self.assertEqual(request('apply',url)['result'],'applied')
             self.assertEqual((root/'received').read_text(),url)
@@ -96,15 +167,12 @@ dofile("check.lua")
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             old = root/'old'
-            for sub in ('configs','yamls','ui'):
-                (old/sub).mkdir(parents=True)
+            (old/'configs').mkdir(parents=True)
             for name in ('configs/authorized_keys','configs/ShellCrash.cfg','CrashCore.raw'):
                 (old/name).write_text('fixture')
             (old/'CrashCore.raw').chmod(0o700)
-            (root/'shellcrash-data').mkdir()
-            (root/'shellcrash-data/ruleset').mkdir()
-            (root/'shellcrash-data/ruleset/example').write_text('fixture')
-            (old/'ruleset').symlink_to(root/'shellcrash-data/ruleset')
+            (old/'ruleset').mkdir()
+            (old/'ruleset/example').write_text('fixture')
             previous = build.OUT
             try:
                 build.OUT = root
@@ -115,46 +183,20 @@ dofile("check.lua")
             expected = hashlib.sha256(archive.read_bytes()).hexdigest()
             installer = (root/'trial.sh').read_text().split('\nmain "$@"')[0]
             self.assertIn(expected, installer)
+            self.assertNotIn('cp -a "$live/CrashCore.raw"', installer)
+            self.assertNotIn('/data/other/', installer.replace('/data/other/shellcrash-data/', ''))
             (root/'trial-functions').write_text(installer.replace('/tmp/ShellCrash/crash_start_time', 'restore-marker'))
-            setup = '''
-. ./trial-functions
-live=$PWD/old
-volume=$PWD
-trial=$PWD/trial
-'''
-            def run(body, ok):
-                result = subprocess.run(SHELL + ['-c',setup+body,'mock',str(archive)], cwd=d,
-                                        capture_output=True, timeout=8)
-                self.assertEqual(result.returncode == 0, ok, result.stderr)
-            run('digest=wrong; prepare "$1"', False)
-            run('df() { echo "dev 10 9 1"; }; prepare "$1"', False)
-            self.assertFalse((root/'trial').exists())
-            run('prepare "$1" && verify_keys', True)
-            run('prepare "$1"', False)
-            self.assertFalse((root/'trial/ruleset').is_symlink())
-            self.assertEqual((root/'trial/ruleset/example').read_text(), 'fixture')
+            if not shutil.which('unshare') or subprocess.run(
+                    ['unshare','-Urnm','true'],capture_output=True).returncode:
+                self.skipTest('Requires unprivileged user and mount namespace')
+            result = subprocess.run(['unshare','-Urnm']+SHELL+
+                [str(build.ROOT/'be6500/test_mount.sh'),d,str(archive)],
+                capture_output=True, timeout=20)
+            print(result.stdout.decode())
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((old/'configs/authorized_keys').read_text(), 'fixture')
             self.assertFalse((old/'start.sh').exists())
-            # No real mount, router hooks, networking, or service commands.
-            mock = '''
-mounted() { test -e attached; }
-ours() { mounted; }
-mount() { touch attached; }
-umount() { rm attached; }
-pidof() { return 0; }
-seed() { :; }
-stop_live() { echo stop >> events; }
-service() { echo "$1" >> events; echo ok > restore-marker; }
-'''
-            run(mock + "mount; restore", True)
-            (old/'libs').mkdir()
-            (old/'menus').mkdir()
-            (old/'libs/get_config.sh').touch()
-            (old/'menus/6_core_config.sh').write_text('direct_start() { return 1; }')
-            run(mock + "activate", False)
-            self.assertFalse((root/'attached').exists())
-            self.assertFalse((root/'attached').exists())
-            self.assertEqual((root/'events').read_text(), 'stop\nstart\nstop\nstop\nstart\n')
+
     def test_firewall_gate(self):
         # Run only the generated guard. Never invoke real networking commands.
         gate, sep, _ = self.files['starts/fw_start.sh'].decode().partition('#停止旧的IPv6')
