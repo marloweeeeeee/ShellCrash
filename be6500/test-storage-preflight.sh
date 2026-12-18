@@ -44,3 +44,71 @@ set -e
 [ "$actual" = 2 ]
 printf '%s\n' "$out" | grep -Fx 'reason=excluded_project_storage' >/dev/null
 printf '%s\n' '8 checks passed'
+
+guard_expect() {
+    expected=$1; pattern=$2; probe=${3:-$target}
+    set +e
+    out=$($shell "$script" --guard-fixture "$mounts" "$probe")
+    actual=$?
+    set -e
+    [ "$actual" = "$expected" ] || { printf '%s\n' "$out"; exit 1; }
+    printf '%s\n' "$out" | grep -Fx "$pattern" >/dev/null
+    printf '%s\n' "$out" | grep -Fx 'mode=fixture' >/dev/null
+    printf '%s\n' "$out" | grep -Fx 'boot_mount_timing=not_observed' >/dev/null
+    if printf '%s\n' "$out" | grep -E 'TEST_SECRET_NEVER_PRINT|^df_available|^existing_|current_mount_identity_matches' >/dev/null; then exit 1; fi
+}
+valid_mount() {
+    printf 'ubi24:plugin %s ubifs rw,relatime 0 0\n' "$target" >"$mounts"
+}
+valid_mount
+# An unrelated child of the main volume, or a similarly prefixed sibling,
+# does not overlap our dedicated state tree.
+printf 'different %s/data squashfs ro 0 0\nother %s/shellcrash-be6500-other ext4 rw 0 0\n' "$target" "$target" >>"$mounts"
+guard_expect 0 'mount_guard=fixture_mount_identity_matches'
+printf '%s\n' "$out" | grep -Fx 'installation_approval=not_assessed' >/dev/null
+printf 'ubi24:plugin %s ubifs rw 0 0\n' "$work" >"$mounts"
+guard_expect 2 'reason=no_unique_exact_mount_record'
+printf 'ubi24:other %s ubifs rw 0 0\n' "$target" >"$mounts"
+guard_expect 2 'reason=unexpected_mount_source'
+printf 'abcubi24:plugin %s ubifs rw 0 0\n' "$target" >"$mounts"
+guard_expect 2 'reason=unexpected_mount_source'
+printf 'ubi24:plugin %s ext4 rw 0 0\n' "$target" >"$mounts"
+guard_expect 2 'reason=unexpected_mount_filesystem'
+printf 'ubi24:plugin %s ubifs ro,relatime 0 0\n' "$target" >"$mounts"
+guard_expect 2 'reason=mount_reports_read_only'
+printf 'ubi24:plugin %s ubifs ro,rw 0 0\n' "$target" >"$mounts"
+guard_expect 2 'reason=no_unique_exact_mount_record'
+printf 'ubi24:plugin %s ubifs rwx 0 0\n' "$target" >"$mounts"
+guard_expect 2 'reason=no_unique_exact_mount_record'
+valid_mount
+printf 'other %s ubifs rw 0 0\n' "$target" >>"$mounts"
+guard_expect 2 'reason=no_unique_exact_mount_record'
+for suffix in shellcrash-be6500 shellcrash-be6500/state/deep; do
+    valid_mount
+    printf 'other %s/%s ubifs rw 0 0\n' "$target" "$suffix" >>"$mounts"
+    guard_expect 2 'reason=unexpected_nested_mount_below_state_root'
+done
+valid_mount
+ln -s "$target" "$work/alias"
+guard_expect 2 'reason=provide_canonical_mount_path_not_an_alias' "$work/alias"
+state="$target/shellcrash-be6500/state"
+mv "$state" "$work/real-state"
+ln -s "$work/real-state" "$state"
+guard_expect 2 'reason=state_directory_is_symlink'
+rm "$state"
+: >"$state"
+guard_expect 2 'reason=state_directory_is_not_directory'
+rm "$state"
+mv "$target/shellcrash-be6500" "$work/real-base"
+ln -s "$work/real-base" "$target/shellcrash-be6500"
+guard_expect 2 'reason=state_root_is_symlink'
+rm "$target/shellcrash-be6500"
+guard_expect 0 'mount_guard=fixture_mount_identity_matches'
+[ ! -e "$target/shellcrash-be6500" ]  # Read-only even on the successful path.
+set +e
+out=$($shell "$script" --guard "$target" 2>&1)
+actual=$?
+set -e
+[ "$actual" = 2 ]
+printf '%s\n' "$out" | grep -F 'Usage:' >/dev/null
+printf '%s\n' '17 guard checks passed'
