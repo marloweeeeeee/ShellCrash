@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>配置管理 · LAOBAI HOME</title>
+<link rel="stylesheet" href="style.css">
+<header><div class="wrap"><strong><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="10" fill="#167663"/><path d="M8 21V13L16 7L24 13V21M12 23V16L16 13L20 16V23" fill="none" stroke="white" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round"/></svg>LAOBAI HOME</strong><span>BE6500 Pro</span></div></header>
+<main class="wrap">
+<h1>配置管理</h1>
+<section class="info">
+<div><small>Mihomo 内核</small><b id="running">正在连接…</b></div>
+<div><small>上次应用</small><b id="time">—</b></div>
+<button id="refresh" disabled>更新当前配置</button>
+</section>
+<p role="status" id="message" hidden></p>
+<section>
+<h2>从链接应用配置</h2>
+<p>使用完整的 Mihomo YAML，保留文件中的规则和分组。不会合并本地覆写。</p>
+<form><label for="url">配置直链</label><div class="row">
+<input id="url" type="password" placeholder="https://…" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+<button class="primary" id="apply" disabled>校验并应用</button>
+</div></form>
+<p class="hint">仅支持 HTTPS，文件最大 2 MiB。切换时网络可能短暂中断。</p>
+<hr>
+<div class="row"><div><h2>上一版配置</h2><p id="history">正在读取本地记录…</p></div>
+<button disabled id="rollback">恢复上一版</button></div>
+</section>
+<footer>ShellCrash · 0.4.0 预览版 <button id="check">重新读取状态</button></footer>
+</main>
+<dialog aria-labelledby="confirmTitle"><h2 id="confirmTitle">恢复上一版配置？</h2><p>配置和更新链接将一起恢复，网络可能短暂中断。</p>
+<div class="actions"><button id="cancel" autofocus>取消</button><button class="primary" id="confirm">确认恢复</button></div></dialog>
+<script src="app.js"></script>
+</html>
