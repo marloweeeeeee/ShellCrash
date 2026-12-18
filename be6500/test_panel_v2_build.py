@@ -69,8 +69,7 @@ class PanelV2Build(unittest.TestCase):
             self.skipTest("Lua/cjson unavailable")
         with tempfile.TemporaryDirectory() as d:
             script = Path(d, "nodes.lua")
-            script.write_text(panel_v2_build.typed_nodes(
-                (build.ROOT / "be6500" / "nodes.lua").read_text()))
+            script.write_bytes((build.ROOT / "be6500/panel-v2/nodes.lua").read_bytes())
             proxies = {
                 "默认": {"type": "Selector", "now": "香港", "all": ["香港", "DIRECT"]},
                 "游戏": {"type": "Selector", "now": "默认",
@@ -82,7 +81,7 @@ class PanelV2Build(unittest.TestCase):
             }
             def run(op, group="", item=""):
                 return subprocess.run([lua, str(script), op],
-                                      input=f"{group}\n{item}\n" + json.dumps({"proxies": proxies}, ensure_ascii=False),
+                                      input=f"{group}\n{item}\n" + json.dumps({"providers": {}}) + "\n" + json.dumps({"proxies": proxies}, ensure_ascii=False),
                                       capture_output=True, text=True)
             result = run("groups")
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -108,7 +107,7 @@ class PanelV2Build(unittest.TestCase):
         proxies = {
             "🚀 默认": {"type": "Selector", "all": ["东京 + 一", "DIRECT"]},
             "🎮 游戏": {"type": "Selector", "all": ["🚀 默认", "香港 & 二", "本地"]},
-            "东京 + 一": {"type": "Shadowsocks"},
+            # Provider-only member deliberately absent from /proxies.
             "香港 & 二": {"type": "Hysteria2"},
             "本地": {"type": "Shadowsocks"},
             "DIRECT": {"type": "Direct"},
@@ -128,14 +127,22 @@ class PanelV2Build(unittest.TestCase):
                 path.mkdir()
                 with tarfile.open(archive, "r:gz") as tar:
                     for member in ("be6500.version", "web/cgi-bin/profile", "libs/nodes.lua",
-                                   "menus/6_core_config.sh"):
+                                   "menus/6_core_config.sh", "menu.sh", "libs/get_config.sh"):
                         target = path / member
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_bytes(tar.extractfile(member).read())
-                (path / "menu.sh").write_text(f'''
-CRASHDIR=$PWD TMPDIR=$PWD db_port=9999 secret=synthetic
-. '{src / "guard.sh"}'
-. ./menus/6_core_config.sh
+                (path / "configs").mkdir()
+                (path / "configs/command.env").touch()
+                tools = path / "tools"
+                tools.mkdir()
+                for tool in ("tr", "cat", "sed", "head", "tail", "wc", "grep", "awk"):
+                    (tools / tool).symlink_to(shutil.which(tool))
+                (path / "configs/ShellCrash.cfg").write_text(f'''
+PATH="$PWD/tools"
+TMPDIR=$PWD db_port=9999 secret=synthetic dns_nameserver=synthetic
+for unavailable in od jq python python3 nohup hostname unshare; do
+    command -v "$unavailable" >/dev/null && exit 1
+done
 lua() {{ LUA_CPATH={shlex.quote(os.getenv('LUA_CPATH', ';;'))} {shlex.quote(lua)} "$@"; }}
 curl() {{
     IFS= read -r auth
@@ -151,15 +158,13 @@ curl() {{
                 */%E9%A6%99%E6%B8%AF%20%26%20%E4%BA%8C/healthcheck\\?*) n=103 ;;
                 *) return 1 ;;
             esac
-            if [ -f timeout ]; then printf '{{"message":"synthetic timeout"}}\\n504'
-            else printf '{{"delay":%s}}\\n200' "$n"; fi ;;
-        */proxies/%E6%9C%AC%E5%9C%B0/delay\\?*) printf '{{"delay":19}}\\n200' ;;
+            if [ -f timeout ]; then return 22
+            else printf '{{"delay":%s}}' "$n"; fi ;;
+        */proxies/%E6%9C%AC%E5%9C%B0/delay\\?*) printf '{{"delay":19}}' ;;
         */proxies/*/delay\\?*) printf '{{"message":"synthetic unavailable"}}\\n503' ;;
         *) return 1 ;;
     esac
 }}
-[ "$1" = profile ] || exit 1
-direct_command "$2"
 ''')
                 (path / "proxies.json").write_text(json.dumps({"proxies": proxies}))
                 (path / "providers.json").write_text(json.dumps({"providers": {"订阅 +": owner,
@@ -184,13 +189,20 @@ direct_command "$2"
             cases = (("🚀 默认", "东京 + 一", 41), ("🎮 游戏", "香港 & 二", 103))
             if parent:
                 old = install(Path(parent), root / "old")
-                for group, node, _ in cases:
+                for group, node, _ in cases[:1]:
                     result, calls = request(old, group, node, 503)
                     self.assertEqual(result, {"error": "nodes"})
-                    self.assertEqual(len(calls), 2, calls)
-                    self.assertIn("/delay?", calls[1])
+                    self.assertEqual(len(calls), 1, calls)
             new = install(archive, root / "new")
+            listed = subprocess.run(shell + ["menu.sh", "profile", "groups"], cwd=new,
+                                    capture_output=True, check=True)
+            groups = {g["name"]: g for g in json.loads(listed.stdout)["groups"]}
+            self.assertEqual(groups["🚀 默认"]["kinds"]["东京 + 一"], "node")
             for group, node, delay in cases:
+                cli = subprocess.run(shell + ["menu.sh", "profile", "measure"], cwd=new,
+                                     input=f"{group}\n{node}\n", text=True,
+                                     capture_output=True, check=True)
+                self.assertEqual(json.loads(cli.stdout), {"delay": delay})
                 result, calls = request(new, group, node, 200)
                 self.assertEqual(result, {"delay": delay})
                 self.assertEqual(len(calls), 3)
@@ -207,7 +219,7 @@ direct_command "$2"
             for group, node in (("🎮 游戏", "🚀 默认"), ("🚀 默认", "DIRECT"),
                                 ("🚀 默认", "香港 & 二"), ("缺失", "本地")):
                 _, calls = request(new, group, node, 503)
-                self.assertEqual(len(calls), 1)
+                self.assertEqual(len(calls), 2)
             for inventory in ({"providers": {"甲": owner, "乙": owner}}, {"wrong": {}},
                               {"providers": {"甲": False}}):
                 (new / "providers.json").write_text(json.dumps(inventory))

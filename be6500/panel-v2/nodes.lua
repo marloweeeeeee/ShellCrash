@@ -1,0 +1,97 @@
+-- No raw controller response, URLs or authentication material reach the browser.
+local json = require("cjson")
+local op = arg[1]
+local function valid(s)
+    return type(s) == "string" and #s > 0 and #s <= 1024 and
+           s ~= "." and s ~= ".." and not s:find("%c")
+end
+local function escape(s)
+    return (s:gsub("([^%w%-%._~])", function(c) return string.format("%%%02X", c:byte()) end))
+end
+if op == "delay" then
+    local n = tonumber(json.decode(io.read("*a")).delay)
+    if not n or n ~= n or n <= 0 or n > 60000 or n % 1 ~= 0 then os.exit(1) end
+    print(json.encode({delay=n}))
+    return
+end
+local group, node = io.read("*l"), io.read("*l")
+-- The standalone /proxies map can omit provider members. Do not use
+-- presence in that map as a prerequisite for measuring a selector choice.
+local sources = io.read("*l")
+local proxies = json.decode(io.read("*a")).proxies
+local owners, members = {}, {}
+local function index(raw)
+    local ok, data = pcall(json.decode, raw)
+    if not ok or type(data) ~= "table" or type(data.providers) ~= "table" then return false end
+    for name,p in pairs(data.providers) do
+        if type(p) ~= "table" or (p.vehicleType ~= nil and type(p.vehicleType) ~= "string") then return false end
+        if p.vehicleType ~= "Compatible" then
+            if not valid(name) or type(p.proxies) ~= "table" then return false end
+            for _,v in ipairs(p.proxies) do
+                if type(v) ~= "table" then return false end
+                if valid(v.name) then
+                    if owners[v.name] ~= nil then
+                        owners[v.name] = false
+                    else
+                        owners[v.name], members[v.name] = name, v
+                    end
+                end
+            end
+        end
+    end
+    return true
+end
+if op == "groups" or op == "measure" then
+    if not index(sources) then
+        if op == "measure" then os.exit(1) end
+        owners, members = {}, {}
+    end
+end
+local groups = {selector=true, urltest=true, fallback=true, loadbalance=true, relay=true}
+local actions = {direct=true, reject=true, rejectdrop=true, compatible=true, pass=true, dns=true}
+local function kind(name)
+    local p = proxies[name] or members[name]
+    if type(p) ~= "table" then return "unknown" end
+    local t = type(p.type) == "string" and p.type:lower() or ""
+    if type(p.all) == "table" or groups[t] then return "group" end
+    if actions[t] then return "action" end
+    if t == "" and not owners[name] then return "unknown" end
+    return "node"
+end
+local list = {}
+for name,p in pairs(proxies) do
+    if p.type == "Selector" and valid(name) and type(p.all)=="table" and not p.hidden then
+        local choices, kinds = {}, {}
+        for _,v in ipairs(p.all) do
+            if valid(v) then
+                choices[#choices+1] = v
+                kinds[v] = kind(v)
+                if group == name and node == v then
+                    if op == "select" then
+                        print(escape(name))
+                        print(json.encode({name=v}))
+                    elseif op == "measure" then
+                        if kinds[v] ~= "node" or owners[v] == false then os.exit(1) end
+                        if owners[v] then
+                            print("providers/proxies/"..escape(owners[v]).."/"..escape(v).."/healthcheck")
+                        else
+                            print("proxies/"..escape(v).."/delay")
+                        end
+                    elseif op == "verify" and p.now == v then
+                        print("ok")
+                    else os.exit(1) end
+                    return
+                end
+            end
+        end
+        if #choices > 0 then
+            list[#list+1] = {name=name,now=p.now,choices=choices,kinds=kinds}
+        end
+    end
+end
+if op ~= "groups" then os.exit(1) end
+table.sort(list,function(a,b)
+    if a.name == "GLOBAL" then return false end
+    return b.name == "GLOBAL" or a.name < b.name
+end)
+print(#list == 0 and '{"groups":[]}' or json.encode({groups=list}))
