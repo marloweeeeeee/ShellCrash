@@ -1,0 +1,33 @@
+# BE6500 Pro Mix 示例，仅直连。把自己的节点、策略组、规则和嗅探例外合进同一份 YAML。
+mixed-port: 7890
+redir-port: 7892
+routing-mark: 7894
+allow-lan: true
+ipv6: true
+mode: rule
+external-controller: 127.0.0.1:9999
+tun:
+  enable: true
+  device: utun
+  stack: mixed
+  auto-route: false
+  auto-detect-interface: false
+dns:
+  enable: true
+  listen: :1053
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-range6: fc00::/16
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+sniffer:
+  enable: true
+  sniff:
+    TLS:
+      ports: [443, 8443]
+    HTTP:
+      ports: [80, 8080]
+rules:
+  - MATCH,DIRECT
