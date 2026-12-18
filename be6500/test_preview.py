@@ -1,5 +1,10 @@
 """Run python3 be6500/test_preview.py from a checkout. No network or root required."""
 import subprocess
+import os
+import shutil
+import shlex
+
+SHELL = shlex.split(os.getenv("TEST_SHELL", "sh"))
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +18,93 @@ dns_redir_port=1053 db_port=9999 routing_mark=7894 crashcore=meta
 """
 
 class Preview(unittest.TestCase):
+    def test_provider_lua(self):
+        exe = shutil.which('lua') or shutil.which('texlua')
+        if not exe:
+            self.skipTest('Lua interpreter unavailable')
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root/'check.lua').write_bytes(self.files['libs/provider_check.lua'])
+            (root/'runner.lua').write_text("""
+local mode = arg[2]
+package.loaded.cjson = {decode=function()
+    if mode == "empty" then return {providers={}} end
+    local ok = mode == "ok"
+    return {providers={x={ruleCount=ok and "32" or "0",
+        vehicleType=mode=="skip" and "Compatible" or "HTTP",
+        proxies=(ok or mode=="skip") and {{}} or {}}}}
+end}
+dofile("check.lua")
+""")
+            for kind in ('rules','proxies'):
+                for mode in ('ok','empty','zero','skip'):
+                    result = subprocess.run([exe,'runner.lua',kind,mode], cwd=d, input=b'{}')
+                    self.assertEqual(result.returncode, 0 if mode=='ok' else 1)
+
+    def test_trial(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            old = root/'old'
+            for sub in ('configs','yamls','ui'):
+                (old/sub).mkdir(parents=True)
+            for name in ('configs/authorized_keys','configs/ShellCrash.cfg','CrashCore.raw'):
+                (old/name).write_text('fixture')
+            (old/'CrashCore.raw').chmod(0o700)
+            (root/'shellcrash-data').mkdir()
+            (root/'shellcrash-data/ruleset').mkdir()
+            (root/'shellcrash-data/ruleset/example').write_text('fixture')
+            (old/'ruleset').symlink_to(root/'shellcrash-data/ruleset')
+            previous = build.OUT
+            try:
+                build.OUT = root
+                build.build()
+            finally:
+                build.OUT = previous
+            archive = root/build.NAME
+            expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+            installer = (root/'trial.sh').read_text().split('\nmain "$@"')[0]
+            self.assertIn(expected, installer)
+            (root/'trial-functions').write_text(installer.replace('/tmp/ShellCrash/crash_start_time', 'restore-marker'))
+            setup = '''
+. ./trial-functions
+live=$PWD/old
+volume=$PWD
+trial=$PWD/trial
+'''
+            def run(body, ok):
+                result = subprocess.run(SHELL + ['-c',setup+body,'mock',str(archive)], cwd=d,
+                                        capture_output=True, timeout=8)
+                self.assertEqual(result.returncode == 0, ok, result.stderr)
+            run('digest=wrong; prepare "$1"', False)
+            run('df() { echo "dev 10 9 1"; }; prepare "$1"', False)
+            self.assertFalse((root/'trial').exists())
+            run('prepare "$1" && verify_keys', True)
+            run('prepare "$1"', False)
+            self.assertFalse((root/'trial/ruleset').is_symlink())
+            self.assertEqual((root/'trial/ruleset/example').read_text(), 'fixture')
+            self.assertEqual((old/'configs/authorized_keys').read_text(), 'fixture')
+            self.assertFalse((old/'start.sh').exists())
+            # No real mount, router hooks, networking, or service commands.
+            mock = '''
+mounted() { test -e attached; }
+ours() { mounted; }
+mount() { touch attached; }
+umount() { rm attached; }
+pidof() { return 0; }
+seed() { :; }
+stop_live() { echo stop >> events; }
+service() { echo "$1" >> events; echo ok > restore-marker; }
+'''
+            run(mock + "mount; restore", True)
+            (old/'libs').mkdir()
+            (old/'menus').mkdir()
+            (old/'libs/get_config.sh').touch()
+            (old/'menus/6_core_config.sh').write_text('direct_start() { return 1; }')
+            run(mock + "activate", False)
+            self.assertFalse((root/'attached').exists())
+            self.assertFalse((root/'attached').exists())
+            self.assertEqual((root/'events').read_text(), 'stop\nstart\nstop\nstop\nstart\n')
     def test_firewall_gate(self):
         # Run only the generated guard. Never invoke real networking commands.
         gate, sep, _ = self.files['starts/fw_start.sh'].decode().partition('#停止旧的IPv6')
@@ -26,18 +118,23 @@ class Preview(unittest.TestCase):
             (root/'menus/6_core_config.sh').write_bytes(self.files['menus/6_core_config.sh'])
             script = ENV + r'''
 CRASHDIR=$PWD TMPDIR=$PWD
-sleep() { :; }
+echo 0 > clock
+sleep() { echo "$(( $(cat clock) + $1 ))" > clock; }
 ip() { [ "$1" = link ] && [ "$mode" != tun ]; }
 netstat() { cat listeners; }
 curl() { cat >/dev/null; [ "$mode" != api ] && echo '{"version":"mock"}'; }
-lua() { cat >/dev/null; [ "$mode" != empty ]; }
+lua() {
+    cat >/dev/null
+    [ "$mode" != empty ] || return 1
+    [ "$mode" != slow ] || [ "$(cat clock)" -ge 32 ]
+}
 mode=$1
-''' + gate + '\necho reached > marker\n'
+''' + gate.replace('if ! direct_wait;', 'direct_now() { cat clock; }\n    if ! direct_wait;') + '\necho reached > marker\n'
             sockets = ('tcp 0 0 0.0.0.0:7890 x LISTEN 1/CrashCore\n'
                        'tcp 0 0 :::7892 x LISTEN 1/CrashCore\n'
                        'tcp 0 0 :::1053 x LISTEN 1/CrashCore\n'
                        'udp 0 0 :::1053 x 1/CrashCore\n')
-            for mode in ('ok', 'udp', 'tcp', 'tun', 'api', 'empty', 'provider'):
+            for mode in ('ok', 'udp', 'tcp', 'tun', 'api', 'empty', 'provider', 'slow'):
                 with self.subTest(mode=mode):
                     for f in ('marker', '.start_error'):
                         (root/f).unlink(missing_ok=True)
@@ -47,10 +144,14 @@ mode=$1
                         rows[index] = rows[index].replace('CrashCore', 'other')
                     (root/'listeners').write_text('\n'.join(rows)+'\n')
                     (root/'config.yaml').write_text(PROFILE + (
-                        'rule-providers:\n' if mode in ('empty', 'provider') else ''))
-                    result = subprocess.run(['sh','-c',script,'mock',mode], cwd=d,
+                        'rule-providers:\n' if mode in ('empty', 'provider', 'slow') else ''))
+                    result = subprocess.run(SHELL + ['-c',script,'mock',mode], cwd=d,
                                             capture_output=True, timeout=3)
-                    ok = mode in ('ok', 'provider')
+                    ok = mode in ('ok', 'provider', 'slow')
+                    if mode == 'slow':
+                        self.assertEqual((root/'clock').read_text().strip(), '32')
+                    if mode == 'empty':
+                        self.assertEqual((root/'clock').read_text().strip(), '60')
                     self.assertEqual(result.returncode == 0, ok, result.stderr)
                     self.assertEqual((root/'marker').exists(), ok)
                     self.assertEqual((root/'.start_error').exists(), not ok)
@@ -72,7 +173,7 @@ mode=$1
 check_core() { core_config=legacy; }
 direct_select || exit 1
 ''' + block + 'else exit 1; fi'
-            subprocess.run(['sh', '-c', script], cwd=d, check=True)
+            subprocess.run(SHELL + [ '-c', script], cwd=d, check=True)
             self.assertEqual((root/'config.yaml').read_bytes(), (slot/'config.yaml').read_bytes())
 
     def test_direct(self):
@@ -100,7 +201,7 @@ cp() { [ ! -e full ] && command cp "$@"; }
 set_core_config
 '''
             def run(url='', success=True):
-                r = subprocess.run(['sh', '-c', script], cwd=d, text=True,
+                r = subprocess.run(SHELL + [ '-c', script], cwd=d, text=True,
                                    input=url+'\n', capture_output=True, timeout=4)
                 self.assertEqual(r.returncode == 0, success, r.stdout+r.stderr)
                 self.assertNotIn('token=private', r.stdout+r.stderr)
@@ -199,7 +300,7 @@ mode=$1
 set -- update_config
 . ./task.sh
 '''
-                result = subprocess.run(['sh', '-c', script, 'mock', case], cwd=d,
+                result = subprocess.run(SHELL + [ '-c', script, 'mock', case], cwd=d,
                                         capture_output=True, timeout=8)
                 ok = case in ('first', 'new', 'same')
                 self.assertEqual(result.returncode == 0, ok, result.stderr)
