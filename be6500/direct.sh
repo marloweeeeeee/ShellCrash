@@ -36,9 +36,21 @@ direct_apply() (
     [ "$crashcore" = meta ] && [ -n "$TMPDIR" ] && [ -n "$BINDIR" ] &&
         [ -d "$CRASHDIR/configs" ] || { echo "请先配置 Mihomo。"; exit 1; }
     direct_root="$CRASHDIR/configs/direct"
-    mkdir -p "$direct_root" "$TMPDIR" && mkdir "$TMPDIR/direct.lock" 2>/dev/null ||
-        { echo "无法加锁，请检查更新任务和存储空间。"; exit 1; }
-    trap 'rm -f "$TMPDIR/direct.lock/download" "$direct_root/index.$$"; rmdir "$TMPDIR/direct.lock"' EXIT
+    mkdir -p "$direct_root" "$TMPDIR" || exit 1
+    lock="$TMPDIR/direct.lock"
+    if ! mkdir "$lock" 2>/dev/null; then
+        IFS= read -r owner < "$lock/owner" || exit 1
+        case "$owner" in ''|*[!0-9]*) exit 1 ;; esac
+        if [ -d "/proc/$owner" ]; then echo "已有更新正在运行。"; exit 1; fi
+        # Serialize cleanup and recheck ownership before removing stale files.
+        mkdir "$lock/reap" 2>/dev/null || exit 1
+        if [ "$(cat "$lock/owner")" != "$owner" ]; then rmdir "$lock/reap"; exit 1; fi
+        rm -f "$lock/download" "$lock/owner"
+        rmdir "$lock/reap" && rmdir "$lock" && mkdir "$lock" || exit 1
+    fi
+    trap 'rm -f "$lock/download" "$lock/owner" "$direct_root/index.$$"; rmdir "$lock"' EXIT
+    # $$ can identify the parent shell inside a subshell.
+    read -r self rest < /proc/self/stat && echo "$self" > "$lock/owner" || exit 1
     direct_select || exit 1
     url=$1
     if [ -z "$url" ]; then
@@ -59,21 +71,24 @@ direct_apply() (
     mkdir -p "$dest" || exit 1
     file="$dest/config.yaml"
     # Feed curl through stdin to avoid showing tokens in process arguments.
-    printf 'url = "%s"\n' "$url" | curl -q -fsSL --proto '=https' --proto-redir '=https' \
+    printf 'url = "%s"\n' "$url" | curl -q -gfsSL --proto '=https' --proto-redir '=https' \
         --max-redirs 4 --connect-timeout 10 --max-time 45 --max-filesize 2097152 \
         --config - -o "$TMPDIR/direct.lock/download" 2>/dev/null ||
-        { echo "下载失败，当前配置未变。"; exit 1; }
+        { code=$?; if [ "$code" = 63 ]; then echo "配置超过 2 MiB。"; else echo "下载失败，当前配置未变。"; fi; exit 1; }
     file_tmp="$TMPDIR/direct.lock/download"
+    [ "$(wc -c < "$file_tmp")" -le 2097152 ] || { echo "配置超过 2 MiB。"; exit 1; }
     [ -s "$file_tmp" ] && "$core" -t -d "$BINDIR" -f "$file_tmp" >/dev/null 2>&1 ||
         { echo "Mihomo 校验未通过，当前配置未变。"; exit 1; }
+    direct_preflight "$file_tmp" || exit 1
     digest=$(sha256sum < "$file_tmp") || exit 1
     if [ -n "$direct_slot" ] && [ "$digest" = "$(sha256sum < "$core_config")" ] &&
         [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] && pidof CrashCore >/dev/null; then
         echo "配置未变。"
         exit 0
     fi
-    cp "$file_tmp" "$file" && [ "$digest" = "$(sha256sum < "$file")" ] &&
-        printf '%s\n' "$url" > "$dest/url" || { echo "配置保存失败。"; exit 1; }
+    cp "$file_tmp" "$file.new" && [ "$digest" = "$(sha256sum < "$file.new")" ] &&
+        printf '%s\n' "$url" > "$dest/url.new" &&
+        mv -f "$file.new" "$file" && mv -f "$dest/url.new" "$dest/url" || { echo "配置保存失败。"; exit 1; }
     running=no
     pidof CrashCore >/dev/null && running=yes
     direct_publish "$next" || exit 1
