@@ -1,0 +1,103 @@
+# BE6500 Pro: full Mihomo profiles. Never source the URL or YAML.
+direct_select() {
+    direct_root="$CRASHDIR/configs/direct"
+    direct_slot=
+    if [ -f "$direct_root/active" ]; then
+        IFS= read -r direct_slot < "$direct_root/active" || return 1
+        case "$direct_slot" in a|b) ;; *) return 1 ;; esac
+        core_config="$direct_root/$direct_slot/config.yaml"
+        [ -s "$core_config" ] || return 1
+    fi
+    return 0
+}
+
+direct_publish() {
+    printf '%s\n' "$1" > "$direct_root/index.$$" &&
+        mv -f "$direct_root/index.$$" "$direct_root/active"
+}
+
+direct_start() {
+    rm -f "$TMPDIR/crash_start_time" || return 1
+    "$CRASHDIR/start.sh" start || return 1
+    count=0
+    while [ "$count" -lt 55 ]; do
+        [ ! -f "$CRASHDIR/.start_error" ] || return 1
+        if [ -s "$TMPDIR/crash_start_time" ] && pidof CrashCore >/dev/null; then
+            return 0
+        fi
+        sleep 1
+        count=$((count + 1))
+    done
+    return 1
+}
+
+direct_apply() (
+    umask 077
+    [ "$crashcore" = meta ] && [ -n "$TMPDIR" ] && [ -n "$BINDIR" ] &&
+        [ -d "$CRASHDIR/configs" ] || { echo "请先配置 Mihomo。"; exit 1; }
+    direct_root="$CRASHDIR/configs/direct"
+    mkdir -p "$direct_root" "$TMPDIR" && mkdir "$TMPDIR/direct.lock" 2>/dev/null ||
+        { echo "无法加锁，请检查更新任务和存储空间。"; exit 1; }
+    trap 'rm -f "$TMPDIR/direct.lock/download" "$direct_root/index.$$"; rmdir "$TMPDIR/direct.lock"' EXIT
+    direct_select || exit 1
+    url=$1
+    if [ -z "$url" ]; then
+        [ -n "$direct_slot" ] && IFS= read -r url < "$direct_root/$direct_slot/url" ||
+            { echo "尚未保存配置链接。"; exit 1; }
+    fi
+    case "$url" in
+        *[[:space:]]*|*\"*|*\\*) echo "链接格式错误。"; exit 1 ;;
+        https://?*) ;;
+        *) echo "请输入 HTTPS 直链。"; exit 1 ;;
+    esac
+    core="$TMPDIR/CrashCore"
+    [ -x "$core" ] || core="$BINDIR/CrashCore.raw"
+    [ -x "$core" ] || { echo "请先安装 Mihomo 内核。"; exit 1; }
+    next=a
+    [ "$direct_slot" != a ] || next=b
+    dest="$direct_root/$next"
+    mkdir -p "$dest" || exit 1
+    file="$dest/config.yaml"
+    # Feed curl through stdin to avoid showing tokens in process arguments.
+    printf 'url = "%s"\n' "$url" | curl -q -fsSL --proto '=https' --proto-redir '=https' \
+        --max-redirs 4 --connect-timeout 10 --max-time 45 --max-filesize 2097152 \
+        --config - -o "$TMPDIR/direct.lock/download" 2>/dev/null ||
+        { echo "下载失败，当前配置未变。"; exit 1; }
+    file_tmp="$TMPDIR/direct.lock/download"
+    [ -s "$file_tmp" ] && "$core" -t -d "$BINDIR" -f "$file_tmp" >/dev/null 2>&1 ||
+        { echo "Mihomo 校验未通过，当前配置未变。"; exit 1; }
+    digest=$(sha256sum < "$file_tmp") || exit 1
+    if [ -n "$direct_slot" ] && [ "$digest" = "$(sha256sum < "$core_config")" ] &&
+        [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] && pidof CrashCore >/dev/null; then
+        echo "配置未变。"
+        exit 0
+    fi
+    cp "$file_tmp" "$file" && [ "$digest" = "$(sha256sum < "$file")" ] &&
+        printf '%s\n' "$url" > "$dest/url" || { echo "配置保存失败。"; exit 1; }
+    running=no
+    pidof CrashCore >/dev/null && running=yes
+    direct_publish "$next" || exit 1
+    if direct_start; then
+        echo "配置已应用。"
+        exit 0
+    fi
+    "$CRASHDIR/start.sh" stop >/dev/null 2>&1
+    if [ -n "$direct_slot" ]; then
+        direct_publish "$direct_slot" || { echo "恢复配置指针失败。"; exit 1; }
+    else
+        rm -f "$direct_root/active" || exit 1
+    fi
+    echo "启动失败，已恢复原配置选择。"
+    if [ "$running" = yes ]; then
+        direct_start || echo "原服务未能恢复，请检查启动日志。"
+    fi
+    exit 1
+)
+
+set_core_config() (
+    echo "完整 Mihomo YAML 将直接生效，不合并本地覆写。"
+    printf '粘贴 HTTPS 直链，回车更新原链接，0 返回 > '
+    IFS= read -r link || exit 1
+    [ "$link" = 0 ] && exit 0
+    direct_apply "$link"
+)
