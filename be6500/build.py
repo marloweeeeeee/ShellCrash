@@ -147,7 +147,24 @@ CUTS = {
 
 def adapt(path, data):
     if path == 'menus/6_core_config.sh':
-        return (ROOT / 'be6500/direct.sh').read_text(encoding='utf8')
+        return '\n'.join((ROOT / 'be6500' / f).read_text(encoding='utf8')
+                         for f in ('guard.sh', 'direct.sh'))
+    if path == 'starts/fw_start.sh':
+        data = replace_once(data, r'^#停止旧的IPv6前缀监听', '''# Gate every firewall rebuild, including reloads outside afstart.
+if [ -f "$CRASHDIR/configs/direct/active" ]; then
+    . "$CRASHDIR/menus/6_core_config.sh" || exit 1
+    ready=no
+    for attempt in 1 2 3; do
+        if direct_ready; then ready=yes; break; fi
+        sleep 1
+    done
+    if [ "$ready" != yes ]; then
+        echo "DNS、代理端口或资源检查失败，取消防火墙接管。" >&2
+        touch "$CRASHDIR/.start_error"
+        exit 1
+    fi
+fi
+#停止旧的IPv6前缀监听''')
     if path == 'menu.sh':
         data = replace_once(data, r'^    # 检查/tmp配置文件.*?(?=^    top_box "[^\n]*MENU_WELCOME)', '')
         data = replace_once(data, r'\$MENU_MAIN_6\b', '从链接应用 Mihomo 配置')
@@ -171,6 +188,7 @@ direct_select || exit 1
 ''')
         data = replace_once(data, r'^if echo "\$crashcore" \| grep -q .singbox.; then$', '''if [ -n "$direct_slot" ]; then
     [ "$crashcore" = meta ] || exit 1
+    direct_preflight "$core_config" || exit 1
     check_core || exit 1
     direct_select || exit 1
     cp "$core_config" "$TMPDIR/direct.yaml.$$" &&
@@ -196,6 +214,8 @@ elif echo "$crashcore" | grep -q 'singbox'; then''')
 
 def collect():
     files = {'version': (ROOT / 'version').read_bytes()}
+    files['be6500.version'] = b'0.1.1-preview\n'
+    files['libs/provider_check.lua'] = (ROOT / 'be6500/provider_check.lua').read_bytes()
     for path in SCRIPTS:
         data = adapt(path, (SRC / path).read_text(encoding='utf8')).encode()
         subprocess.run(['sh', '-n'], input=data, check=True)
