@@ -24,7 +24,22 @@ case "$QUERY_STRING" in
         [ "$(printf '%s\n' "$link" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad ;;
     *) bad ;;
 esac
-[ -n "$DOCUMENT_ROOT" ] && cd "$DOCUMENT_ROOT/.." || deny
+# Accept only a web root that contains this exact CGI script. Some uhttpd
+# builds export SCRIPT_FILENAME but omit DOCUMENT_ROOT.
+self=$(readlink -f "$0") || deny
+case "$self" in */web/cgi-bin/profile) ;; *) deny ;; esac
+web=$(dirname "$(dirname "$self")") || deny
+case "$DOCUMENT_ROOT" in
+    /*) supplied=$(readlink -f "$DOCUMENT_ROOT" 2>/dev/null) || supplied= ;;
+    *) supplied= ;;
+esac
+if [ "$supplied" != "$web" ]; then
+    case "$SCRIPT_FILENAME" in
+        /*/cgi-bin/profile) [ "$(readlink -f "$SCRIPT_FILENAME")" = "$self" ] || deny ;;
+        *) deny ;;
+    esac
+fi
+cd "$web/.." || deny
 [ -f be6500.version ] && [ -f menu.sh ] || deny
 # Discard request headers before starting service scripts. Never return raw output.
 run() { env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh profile "$1" 2>/dev/null; }
