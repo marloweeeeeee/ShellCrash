@@ -52,6 +52,24 @@ echo 'direct_start() { echo failed >> invoked; return 1; }' > "$trial/menus/6_co
 if activate; then exit 1; fi
 [ "$(cat events)" = "$(printf 'stop\nstart\nstop\nstop\nstart')" ] || exit 1
 [ "$(cat invoked)" = failed ] || exit 1
+# Let the real direct_start reach its readiness deadline with a fake clock.
+# The trial start command succeeds but may never mark the core ready.
+(
+    rm -f events
+    mkdir "$PWD/fake-runtime"
+    cp direct-functions "$trial/menus/6_core_config.sh"
+    cat >> "$trial/menus/6_core_config.sh" <<'EOF'
+TMPDIR=$PWD/fake-runtime
+start_delay=0
+sleep() { [ "$1" = 1 ] && printf '%s\n' tick >> "$PWD/timeout-ticks"; }
+EOF
+    printf '%s\n' '#!/bin/sh' 'printf "%s\n" "trial-$1" >> events' > "$trial/start.sh"
+    chmod 755 "$trial/start.sh"
+    if activate; then exit 1; fi
+    [ "$(wc -l < timeout-ticks)" -eq 120 ] || exit 1
+    [ "$(cat events)" = "$(printf 'stop\ntrial-start\nstop\nstart')" ] || exit 1
+    [ -s restore-marker ] && ! mounted && ! is_mount "$shared/CrashCore.raw" || exit 1
+)
 echo 'direct_start() { echo ok >> invoked; }' > "$trial/menus/6_core_config.sh"
 activate
 ours && [ "$(tail -1 invoked)" = ok ] || exit 1

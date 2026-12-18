@@ -214,6 +214,7 @@ dofile("check.lua")
             self.assertNotIn('cp -a "$live/CrashCore.raw"', installer)
             self.assertNotIn('/data/other/', installer.replace('/data/other/shellcrash-data/', ''))
             (root/'trial-functions').write_text(installer.replace('/tmp/ShellCrash/crash_start_time', 'restore-marker'))
+            shutil.copyfile(build.ROOT/'be6500/direct.sh', root/'direct-functions')
             if not shutil.which('unshare') or subprocess.run(
                     ['unshare','-Urnm','true'],capture_output=True).returncode:
                 self.skipTest('Requires unprivileged user and mount namespace')

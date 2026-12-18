@@ -1,11 +1,11 @@
 #!/bin/sh
 set -eu
-script=${1:-./trial-profile-snapshot.sh}
+script=$(readlink -f "${1:-./trial-profile-snapshot.sh}")
 shell=${TEST_SHELL:-sh}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 digest=$(printf '%064d' 1)
-for mode in success single failed_health runtime_diff start_error bad_runtime_env loader_missing conflicted_dir state_symlink             collision failed_write mount_changed index_partial index_extra same_slot wrong_slot source_symlink             source_hardlink profile_too_large trial_busy profile_busy wrong_mount missing_bind; do
+for mode in success single failed_health runtime_diff start_error bad_runtime_env loader_missing conflicted_dir state_symlink             collision failed_write seal_corrupted mount_changed index_partial index_extra same_slot wrong_slot source_symlink             source_hardlink profile_too_large trial_busy profile_busy wrong_mount missing_bind; do
     d=$work/$mode
     target=$d/userdisk
     base=$target/shellcrash-be6500
@@ -51,6 +51,7 @@ READY
         state_symlink) rmdir "$state"; ln -s "$d/stock" "$state" ;;
         collision) touch "$d/inject-collision" ;;
         failed_write) touch "$d/fail-copy" ;;
+        seal_corrupted) touch "$d/inject-seal-corruption" ;;
         mount_changed) touch "$d/inject-mount-change" ;;
         index_partial) printf 'a\nb' >"$source/active" ;;
         index_extra) printf 'a\nb\n100\nanything' >"$source/active" ;;
@@ -75,6 +76,9 @@ READY
             printf '%s\n' "$out" | grep -Fx 'snapshot_result=published_fixture' >/dev/null
             printf '%s\n' "$out" | grep -Fx 'automatic_restore=disabled' >/dev/null
             cmp -s "$source/active" "$state/snapshot/active"
+            sh "${script%/*}/trial-profile-verify.sh" --verify "$state/snapshot" |
+                grep -Fx 'snapshot_integrity=matches_local_seal' >/dev/null
+            [ "$(stat -c %a "$state/snapshot/INTEGRITY")" = 600 ]
             cmp -s "$source/a/config.yaml" "$state/snapshot/a/config.yaml"
             cmp -s "$source/a/url" "$state/snapshot/a/url"
             [ "$(stat -c %a "$state/snapshot/a/url")" = 600 ]
@@ -85,6 +89,10 @@ READY
         *)
             [ "$result" = 1 ] || { printf '%s %s\n' "$mode" "$out"; exit 1; }
             [ ! -e "$state/snapshot/active" ]
+            if [ "$mode" = seal_corrupted ]; then
+                printf '%s\n' "$out" | grep -Fx 'reason=staged_integrity_mismatch' >/dev/null
+                [ ! -e "$state/snapshot" ] && [ ! -e "$state/INTEGRITY" ]
+            fi
             if [ "$mode" = collision ] || [ "$mode" = conflicted_dir ]; then
                 grep -Fx unrelated "$state/snapshot/untouched" >/dev/null
             fi ;;
@@ -104,4 +112,4 @@ out=$($shell "$script" 2>&1)
 status=$?
 set -e
 [ "$status" = 2 ]
-printf '%s\n' '22 snapshot checks passed; default only shows usage'
+printf '%s\n' '23 snapshot checks passed; default only shows usage'

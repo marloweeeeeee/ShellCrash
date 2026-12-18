@@ -39,13 +39,15 @@ printf 'mode=%s\n' "$mode"
 script=$(readlink -f "$0") || die helper_not_found
 helper=${script%/*}/storage-preflight.sh
 [ -f "$helper" ] && [ ! -L "$helper" ] || die helper_not_found
+verifier=${script%/*}/trial-profile-verify.sh
+[ -f "$verifier" ] && [ ! -L "$verifier" ] || die verifier_not_found
 state=$target/shellcrash-be6500/state
 [ -d "$runtime" ] && [ "$(readlink -f "$runtime")" = "$runtime" ] || die runtime_path_unverified
 profile_lock=$runtime/direct.lock
 own_trial=no own_profile=no stage= stage_id= state_id=
 file_id() { stat -c %d:%i "$1" 2>/dev/null; }
 clean() {
-    # Only remove our own staging inode and four known file names under it.
+    # Only remove our own staging inode and its known children.
     # If mount/paths were replaced, leave the staging tree alone.
     if [ -n "$stage_id" ] && [ -n "$stage" ] &&
        [ ! -L "$state" ] && [ "$(readlink -f "$state" 2>/dev/null)" = "$state" ] &&
@@ -57,7 +59,7 @@ clean() {
                 rmdir "$dir" 2>/dev/null || :
             fi
         done
-        rm -f "$stage/active"
+        rm -f "$stage/active" "$stage/INTEGRITY"
         rmdir "$stage" 2>/dev/null || :
     fi
     if [ "$own_profile" = yes ] && [ ! -L "$profile_lock" ] &&
@@ -176,11 +178,16 @@ for slot in "$current" "$previous"; do
         copy_verified "$source/$slot/url" "$stage/$slot/url" 4096 || die slot_copy_unverified
 done
 copy_verified "$index" "$stage/active" 32 || die index_copy_unverified
+seal=$(sh "$verifier" --seal-input "$stage" 2>/dev/null) || die integrity_seal_failed
+printf '%s\n' "$seal" >"$stage/INTEGRITY" || die integrity_seal_failed
 
 # The finalized index is included in the directory published by one rename.
 # Use -T (no directory nesting) and -n (no clobber). Some implementations
 # return zero for a skipped rename: the verified inode must have moved.
 if [ "$mode" = fixture ]; then
+    if [ -f "$fixture/inject-seal-corruption" ]; then
+        printf '%s\n' 'corrupt synthetic seal' >"$stage/INTEGRITY"
+    fi
     if [ -f "$fixture/inject-collision" ]; then
         mkdir "$state/snapshot"
         printf '%s\n' unrelated >"$state/snapshot/untouched"
@@ -197,6 +204,7 @@ for slot in "$current" "$previous"; do
         cmp -s "$source/$slot/url" "$stage/$slot/url" || die committed_slot_changed
 done
 cmp -s "$index" "$stage/active" || die committed_index_changed
+sh "$verifier" --verify "$stage" >/dev/null 2>&1 || die staged_integrity_mismatch
 out=$state/snapshot
 [ ! -e "$out" ] && [ ! -L "$out" ] || die destination_conflict
 safe_final_mount >/dev/null 2>&1 &&
