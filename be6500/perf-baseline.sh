@@ -86,9 +86,14 @@ snapshot() {
     }'
 }
 for key in core/rmem_default core/rmem_max core/wmem_default core/wmem_max ipv4/tcp_rmem ipv4/tcp_wmem ipv4/tcp_moderate_rcvbuf ipv4/tcp_congestion_control; do
-    val=NA
     file=$proc/sys/net/$key
-    if [ -r "$file" ]; then IFS= read -r val <"$file" || val=NA; fi
+    # Some shells read one byte at a time. Numeric proc handlers can
+    # return EOF on the next offset, silently leaving just the first digit.
+    val=$(cat "$file" 2>/dev/null) || val=
+    if [ -z "$val" ] && command -v sysctl >/dev/null 2>&1; then
+        val=$(sysctl -n "net.${key%/*}.${key#*/}" 2>/dev/null) || val=
+    fi
+    val=${val:-NA}
     printf '%s=%s\n' "$key" "$val"
 done
 echo "Sampling ${seconds}s" >&2
