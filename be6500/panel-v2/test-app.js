@@ -167,9 +167,10 @@ class El {
   constructor(tag='div') {
     this.style={top:''}; this.tag=tag; this.dataset={}; this.children=[]; this.attrs={}; this.hidden=false;
     this.value=''; this.disabled=false; this.textContent=''; this.handlers={};
-    this.classList={add:()=>{}};
+    this.classList={add(){},remove(){},toggle(){}};
   }
-  append(...items) { this.children.push(...items); }
+  contains(e){return this.all().includes(e)}
+  append(...items) {for(const i of items)i.parentElement=this; this.children.push(...items); }
   appendChild(item) { this.append(item); }
   insertBefore(item,ref) { this.children.splice(ref ? this.children.indexOf(ref) : this.children.length,0,item); }
   get firstChild() { return this.children[0] || null; }
@@ -184,7 +185,7 @@ class El {
   all() { return [this,...this.children.flatMap(x=>x.all())]; }
 }
 function fakePage() {
-  const allIds=['overview','manage','groups','measure','health','memory','uptime','measured-at','actual-mode',
+  const allIds=['overview','manage','groups','health','memory','uptime','actual-mode',
     'mode-hint','sync-time','dialog','sheet-title','sheet-note','sheet-content','sheet-actions','close','toast',
     'run-state','reload','rules-time','group-count','node-count','panel-error','subscription-url','subscription-apply'];
   const ids=Object.fromEntries(allIds.map(id=>[id,new El()]));
@@ -194,7 +195,7 @@ function fakePage() {
     action:['rules','sync','rollback','core','status']
   })) lists['[data-'+kind+']']=keys.map(v=>{ const e=new El('button');e.dataset[kind]=v;return e; });
   const doc = {
-    body: new El('body'), documentElement: new El('html'), meta: new El('meta'),
+    addEventListener(){}, body: new El('body'), documentElement: new El('html'), meta: new El('meta'),
     getElementById(id) { return ids[id] || this.body.all().find(el=>el.id === id); },
     querySelector(q) { return q === 'meta[name="shellcrash-panel-version"]' ? this.meta : null; },
     querySelectorAll:q=>lists[q]||[], createElement:t=>new El(t), createElementNS:(_,t)=>new El(t)
@@ -205,7 +206,7 @@ function fakePage() {
 const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
 async function startup() {
-  assert.equal(PANEL_VERSION,'0.5.0-permanent-preview');
+  assert.equal(PANEL_VERSION,'0.6.0-permanent-preview');
   for (const issue of ['stale-html','missing-meta','missing-control','no-fetch','embedded']) {
     const { doc, ids } = fakePage();
     let requests = 0, refreshes = 0;
@@ -272,7 +273,7 @@ async function startup() {
   assert.equal(ids['actual-mode'].textContent,'模式未知');
   resolveLate(json({...status,running:false}));
   await flush();
-  assert.equal(ids['run-state'].textContent,'定制版运行中','late timed-out result is ignored');
+  assert.equal(ids['run-state'].textContent,'运行正常','late timed-out result is ignored');
   assert.deepEqual(calls,Array(4).fill(['overview','']));
 }
 
@@ -317,8 +318,19 @@ async function ui() {
     throw Error('unexpected '+op);
   }};
   win.top=win.self=win;
+  ids.theme=new El('button');
+  const prefs=new Map();
+  win.localStorage={getItem:k=>prefs.get(k),setItem:(k,v)=>prefs.set(k,v)};
+  const media={matches:true,addEventListener:(type,fn)=>media.change=fn};
+  win.matchMedia=()=>media;
   await init(doc,win).ready;
-  assert.equal(ids['run-state'].textContent,'定制版运行中');
+  assert.equal(doc.documentElement.dataset.theme,'dark');
+  media.matches=false;media.change();
+  assert.equal(doc.documentElement.dataset.theme,'light');
+  ids.theme.click();media.change();
+  assert.equal(prefs.get('laobai-theme'),'dark');
+  assert.equal(doc.documentElement.dataset.theme,'dark');
+  assert.equal(ids['run-state'].textContent,'运行正常');
   assert.equal(ids['actual-mode'].textContent,'模式未知');
   assert.ok(lists['[data-mode]'].every(b=>b.disabled));
   assert.equal(calls.some(x=>['rules','update-rules','core-version','core-check'].includes(x[0])),false,
@@ -327,7 +339,7 @@ async function ui() {
   assert.equal(ids.uptime.textContent,'已运行 2 小时 0 分钟');
   assert.ok(ids.groups.all().some(x=>x.textContent==='62 ms'));
   const original=ids.groups.children[0];
-  original.children[0].click();
+  original.children[1].click();
   const pick=()=>ids['sheet-content'].all().find(x=>x.tag==='button'&&x.children[0]?.textContent==='东京');
   refuse=true;
   pick().click(); await flush();
@@ -338,7 +350,7 @@ async function ui() {
   assert.equal(ids.dialog.open,false);
   assert.ok(ids.toast.textContent.includes('已切换，但未保存到重启后的选择'));
   calls.length=0;
-  const groupRow=()=>ids.groups.children.find(row=>row.children[0].all().some(x=>x.textContent==='消息')).children[0];
+  const groupRow=()=>ids.groups.children.find(row=>row.children[1].all().some(x=>x.textContent==='消息')).children[1];
   const pickNode=(name)=>ids['sheet-content'].all().find(x=>x.tag==='button'&&x.children[0]?.textContent===name);
   const homeTab=lists['[data-tab]'].find(x=>x.dataset.tab==='overview');
   const onHome=()=>{
@@ -352,7 +364,7 @@ async function ui() {
   assert.equal(doc.body.style.top,'-216px');
   assert.equal(doc.documentElement.getAttribute('data-sheet-open'),'');
   const drag=(top,dy,target=ids['sheet-content'],height=700)=>{
-    Object.assign(modal,{scrollHeight:height,clientHeight:400,scrollTop:top});
+    Object.assign(ids["sheet-content"],{scrollHeight:height,clientHeight:400,scrollTop:top});
     let blocked=false;
     modal.handlers.touchstart({touches:[{clientY:150}]});
     modal.handlers.touchmove({touches:[{clientY:150+dy}],target,cancelable:true,preventDefault(){blocked=true;}});
@@ -369,7 +381,7 @@ async function ui() {
   groupRow().click();
   modal.handlers.close();
   assert.equal(doc.body.style.top,'-216px');
-  assert.equal(modal.scrollTop,0);
+  assert.equal(ids['sheet-content'].scrollTop,0);
   ids.close.click();
   assert.equal(win.scrollY,216);
   groupRow().click();
@@ -406,26 +418,26 @@ async function ui() {
 
   assert.equal(oldRow,groupRow());
   assert.equal(calls.some(x=>x[0]==='measure'),false);
-  ids.measure.click();
-  const before=calls.length;
-  assert.equal(probes.size,3);
-  assert.equal(ids.measure.disabled,true);
-  assert.equal(ids.reload.disabled,false);
-  ids.measure.click();
-  assert.equal(calls.length,before);
-  assert.ok(!probes.has('默认')&&!probes.has('DIRECT')&&!probes.has('待分类'));
   groupRow().click();
+  const probe=ids['sheet-actions'].children[1];
+  assert.equal(probe.textContent,'测延迟');
+  probe.click();
+  const before=calls.length;
+  assert.deepEqual([...probes.keys()].sort(),['专线','东京'].sort());
+  assert.ok(probe.disabled);
+  probe.click();
+  assert.equal(calls.length,before);
   probes.get('东京')(json({delay:41}));
   await flush();
   assert.ok(pickNode('东京').all().some(x=>x.textContent==='41 ms'));
   assert.equal(groupRow(),oldRow);
   assert.ok(ids.groups.all().filter(x=>x.textContent==='41 ms').length>=2);
   ids.close.click();
-  assert.equal(probes.size,4);
+  assert.equal(probes.size,2);
   for(const resolve of probes.values())resolve(json({delay:52}));
   await flush();
-  assert.equal(ids.measure.disabled,false);
-  assert.match(ids.toast.textContent,/已测 4 个节点，4 个返回延迟/);
+  groupRow().click();assert.equal(ids["sheet-actions"].children[1].disabled,false);ids.close.click();
+  assert.match(ids.toast.textContent,/已测 2 个节点，2 个返回延迟/);
   assert.equal(calls.filter(x=>x[0]==='select').length,1);
   const token='https://fixture.invalid/s?secret=NO-ECHO';
   ids['subscription-url'].value=token;
@@ -481,16 +493,20 @@ async function ui() {
   assert.equal(ids['actual-mode'].textContent,'分流');
   lists['[data-tab]'].find(x=>x.dataset.tab==='overview').click();
   const global=lists['[data-mode]'].find(x=>x.dataset.mode==='global');
-  groupRow().click();
-  ids['sheet-actions'].children[1].click();
-  ids['sheet-actions'].children[1].click();
+  const pin=()=>groupRow().parentElement.children[0];
+  assert.match(pin().title,/锁定消息.*东京/);
+  pin().click();
   await flush();
   assert.equal(pins['消息'],'东京');
-  assert.ok(global.disabled);
+  assert.equal(pin().getAttribute('aria-pressed'),'true');
+  global.click();assert.match(ids['sheet-title'].textContent,/已锁定/);ids.close.click();
   ids.reload.click();await flush();
   groupRow().click();
   assert.ok(pickNode('专线').disabled);
-  ids['sheet-actions'].children[1].click();
+  assert.equal(ids['sheet-actions'].children[1].textContent,'测延迟');
+  ids.close.click();pin().click();ids['sheet-actions'].children[0].click();
+  assert.equal(pins['消息'],'东京');
+  pin().click();
   ids['sheet-actions'].children[1].click();
   await flush();
   assert.equal(pins['消息'],undefined);

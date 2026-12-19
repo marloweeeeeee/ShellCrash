@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import permanent_build
 
-VERSION = "0.5.0-permanent-preview"
+VERSION = "0.6.0-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
 

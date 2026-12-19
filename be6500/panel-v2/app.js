@@ -2,7 +2,7 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.5.0-permanent-preview';
+  const PANEL_VERSION = '0.6.0-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     overview: 12000, info: 4000, pin: 12000, unpin: 12000, status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
@@ -329,7 +329,7 @@
     if (win.top !== win.self) return null;
     const $ = id => doc.getElementById(id);
     const required = [
-      'overview','manage','groups','measure',
+      'overview','manage','groups',
       'actual-mode','mode-hint','sync-time','dialog','sheet-title','sheet-note',
       'sheet-content','sheet-actions','close','toast','reload','run-state','panel-error'
     ];
@@ -357,11 +357,30 @@
     const results = new Map();
     let pins = new Map(), picker = null, openedAt = 0;
     const rows = new Map(), pickerLabels = new Map();
+    const toggle=$('theme');
+    if(toggle){
+      const system=win.matchMedia('(prefers-color-scheme: dark)');
+      let manual;
+      try { manual=win.localStorage.getItem('laobai-theme'); } catch {}
+      function theme(dark){
+ doc.documentElement.dataset.theme=dark?'dark':'light';
+ toggle.innerHTML=dark?'<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>':'<svg class="i" viewBox="0 0 24 24"><path d="M21 13a9 9 0 1 1-10-10A8 8 0 0 0 21 13Z"/></svg>';
+}
+
+      const follow=()=>theme(manual==='dark'||(manual!=='light'&&system.matches));
+      follow();
+      system.addEventListener?.('change',follow);
+      toggle.onclick=()=>{
+        manual=doc.documentElement.dataset.theme==='dark'?'light':'dark';
+        follow();
+        try { win.localStorage.setItem('laobai-theme',manual); } catch {}
+      };
+    }
     function duration() {
       if (!status?.running || status.uptime == null) return '';
       const m = Math.floor((status.uptime + (Date.now()-openedAt)/1000)/60);
-      return '已运行 ' + (m>=1440 ? Math.floor(m/1440)+' 天 ' : '') +
-        (m>=60 ? Math.floor(m/60)%24+' 小时 ' : '') + m%60+' 分钟';
+      return '已运行 '+(m>=1440 ? Math.floor(m/1440)+' 天 ' : '') +
+        (Math.floor(m/60)%24 ? Math.floor(m/60)%24+' 小时 ' : '') + m%60+' 分钟';
     }
 
     function el(type, css, str) {
@@ -395,7 +414,7 @@
       set('panel-error', alert || '');
       $('panel-error').hidden = !alert;
       if (!persist && !bad && message) timer =
-        (win.setTimeout || setTimeout)(() => $('toast').hidden = true, 4500);
+        (win.setTimeout || setTimeout)(() => $('toast').hidden = true, 1850);
     }
     const fmtTime = n => n ? new Date(n * 1000).toLocaleString('zh-CN', { hour12: false }) : '暂无记录';
     function visibleGroups() {
@@ -418,10 +437,18 @@
       updateTime();
     }
     function updateTime() {
+      const stale=n=>Date.now()/1000-(results.get(n)?.time??Infinity)>=1800;
+      for(const g of groups) rows.get(g.name)?.delay.classList.toggle('stale',stale(g.now));
+      if(!picker) return;
       let latest=0;
-      for (const v of results.values()) latest=Math.max(latest,v?.time || 0);
-      set('measured-at',latest ? '最近测速 · '+fmtTime(latest) : '');
+      for(const [n,label] of pickerLabels){
+        label.classList.toggle('stale',stale(n));
+        latest=Math.max(latest,results.get(n)?.time||0);
+      }
+      set('measured-at',latest?'最近测速 '+new Date(latest*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}):'尚未测速');
     }
+    win.setInterval?.(updateTime,30000);
+    doc.addEventListener('visibilitychange',updateTime);
     function empty(list, text) {
       const item = el('li');
       item.append(el('p', 'hint', text));
@@ -437,12 +464,12 @@
     }
     function render() {
       $('run-state').setAttribute('data-live',String(status?.running === true));
-      set('run-state', status ? (status.running ? '定制版运行中' : '内核未运行') : '运行状态未确认');
+      set('run-state', status ? (status.running ? '运行正常' : '内核未运行') : '运行状态未确认');
       $('actual-mode').textContent = currentMode ? labels[currentMode] : '模式未知';
       $('mode-hint').textContent = modeWritable ? '' :
         (currentMode ? '当前接口不支持在面板切换模式。' : '当前接口未报告运行模式，不能在面板切换。');
       for (const b of modes) {
-        b.disabled = busy || !modeWritable || !modeName(b.dataset.mode);
+        b.classList.remove('muted'); b.disabled = busy || !modeWritable || !modeName(b.dataset.mode);
         b.setAttribute('aria-pressed', String(currentMode !== null && b.dataset.mode === currentMode));
       }
       set('sync-time', status?.applied ? '应用于 ' + fmtTime(status.applied) : '当前配置应用时间未确认');
@@ -454,22 +481,41 @@
       for (const g of shown) {
         const row=el('li'), b=button('row',undefined,()=>showGroupPicker(g.name));
         const label=el('span','group-label'), lock=icon('lock','lock');
-        label.append(el('strong','',g.name),lock);
+        const title=g.name.replace(/^[^\p{L}\p{N}]+/u,'')||g.name;
+        label.append(el('strong','',title));
         const current=el('span','current'), delay=el('span','latency');
         rows.set(g.name,{current,delay,lock});
         updateRow(g);
         b.setAttribute('aria-haspopup','dialog');
         b.disabled=busy || !groupReady;
-        b.append(label,current,delay,icon('chev','chev'));
-        row.append(b);
+        const locked=pins.has(g.name);
+        const target=button('pinTarget',undefined,()=>{
+          if(locked) return unlock(g.name,pins.get(g.name));
+          if(currentMode!=='rule') return note('请先切换到分流模式');
+          if(choiceKind(g,g.now,new Set(groups.map(item=>item.name)))!=='node') return note('请先选择具体节点');
+          pinChange('pin',g.name,g.now);
+        });
+        target.disabled=b.disabled || g.name==='GLOBAL';
+        target.setAttribute('aria-pressed',String(locked));
+        target.title=(locked?'解锁':'锁定')+g.name+' · '+g.now;
+        target.setAttribute('aria-label',target.title);
+        const badge=el('span','badge'),stack=el('span','stack');
+        const idx=['默认','AI','流媒体','Telegram','游戏'].indexOf(title);
+        badge.append(icon('g'+Math.max(idx,0)));
+        stack.append(label,current);
+        badge.append(lock);
+        target.append(badge);
+        rows.get(g.name).badge=badge;
+        b.append(stack,delay,icon('chev','chev'));
+        row.append(target,b);
         $('groups').append(row);
       }
+      updateTime();
       if (!shown.length) empty($('groups'),groupReady ? '没有可用策略组' : '暂未读取策略组');
-      $('measure').disabled = measuring || busy || !groupReady || !poolFor(shown,null).length;
       const protectedMode=pins.size>0;
       if (protectedMode && groupReady) {
         set('mode-hint',currentMode==='rule' ? '已锁定 '+pins.size+' 组 · 解锁后可更改模式' : '锁定异常，请恢复分流模式');
-        for (const b of modes) if (b.dataset.mode!=='rule') b.disabled=true;
+        for (const b of modes) if (b.dataset.mode!=='rule') b.classList.add('muted');
       }
       const missing=groupReady ? [...pins].filter(([name])=>!shown.some(g=>g.name===name)) : [];
       for (const [name,node] of missing) {
@@ -493,6 +539,7 @@
     function navigate(to) {
       if (!['overview','manage'].includes(to)) return;
       tab = to;
+      if (tab!=='manage') $('subscription-url').value='';
       for (const x of ['overview','manage']) $(x).hidden = x !== tab;
       for (const b of tabs) {
         if (b.dataset.tab === tab) b.setAttribute('aria-current','page');
@@ -530,9 +577,10 @@
       if (touchY === null || e.touches.length !== 1) return;
       const y = e.touches[0].clientY, dy = y - touchY;
       touchY = y;
-      const end = dialog.scrollHeight - dialog.clientHeight;
-      if (e.cancelable && (e.target === dialog || end <= 0 ||
-          (dy > 0 && dialog.scrollTop <= 0) || (dy < 0 && dialog.scrollTop >= end - 1))) {
+      const scroller=$('sheet-content');
+      const end=scroller.scrollHeight-scroller.clientHeight;
+      if (e.cancelable && (!scroller.contains(e.target) || end <= 0 ||
+          (dy > 0 && scroller.scrollTop <= 0) || (dy < 0 && scroller.scrollTop >= end - 1))) {
         e.preventDefault();
       }
     }, {passive:false});
@@ -551,13 +599,18 @@
           return;
         }
       }
-      dialog.scrollTop = 0;
+      $('sheet-content').scrollTop = 0;
     }
     function closeSheet() {
       dialog.close();
       releaseSheet();
     }
     dialog.addEventListener('close', releaseSheet);
+    dialog.addEventListener('click',e=>{
+      if(e.target!==dialog||busy)return;
+      const box=dialog.getBoundingClientRect();
+      if(e.clientY<box.top||e.clientY>box.bottom||e.clientX<box.left||e.clientX>box.right)closeSheet();
+    });
     function confirm(title, text, message, fn) {
       const yes = button('button primary', message, () => { closeSheet(); fn(); });
       yes.id = 'yes';
@@ -597,7 +650,7 @@
       finally { busy = false; render(); }
     }
     function unlock(name,node) {
-      confirm('解除锁定？',name+' · '+node,'确认解锁',()=>pinChange('unpin',name,node));
+      sheet('解除锁定？',name+' · '+node,[],[button('button','取消',closeSheet),button('button primary','确认解锁',()=>{closeSheet();pinChange('unpin',name,node);})]);
     }
     function pinChange(op,group,node) {
       return task('正在保存…',async()=>{
@@ -609,7 +662,7 @@
           await reload();
           note('未确认锁定状态，请核对当前节点及分流模式。',true);
         }
-      });
+      }).then(()=>rows.get(group)?.badge.classList.add("pinFlash"));
     }
     function showGroupPicker(name,issue='') {
       if (busy || !groupReady) return;
@@ -620,13 +673,11 @@
       const measure=button('button',measuring?'测速中…':'测延迟',()=>measureAll());
       measure.disabled=measuring || !poolFor(groups,name).length;
       const controls=[measure];
-      if (locked) controls.push(button('button','解除锁定',()=>unlock(name,pins.get(name))));
-      else if (currentMode==='rule' && name!=='GLOBAL' && choiceKind(group,group.now,known)==='node')
-        controls.push(button('button','锁定当前节点',()=>confirm('锁定 '+name+'？',
-          group.now+' · 锁定后仅可使用分流模式。','确认锁定',()=>pinChange('pin',name,group.now))));
-      const choices=group.choices.filter(n=>n!==group.now);
-      if (group.choices.includes(group.now)) choices.unshift(group.now);
-      for (const node of choices) {
+      const stamp=el('span');
+      stamp.id='measured-at';
+      const options=group.choices.filter(n=>n!==group.now);
+      if (group.choices.includes(group.now)) options.unshift(group.now);
+      for (const node of options) {
         const current=node===group.now, kind=choiceKind(group,node,known);
         const row=el('li'), pick=button('row',undefined,async()=>{
           if (busy || (locked && !current) || !dialog.open || !groupReady) return;
@@ -637,7 +688,9 @@
           try {
             const r=await api('select',{group:name,node});
             group.now=node;
-            updateRow(group);
+            updateRow(group);updateTime();
+            const target=rows.get(name)?.badge.parentElement;
+            if(target){target.title='锁定'+name+' · '+node;target.setAttribute('aria-label',target.title);}
             closeSheet();
             const unsaved=r==='selected_not_saved';
             note(unsaved?'已切换，但未保存到重启后的选择。':name+' · '+node,unsaved);
@@ -650,10 +703,15 @@
             else set('sheet-note',issue+' 请关闭后刷新。');
           } finally {
             busy=false;
-            $('measure').disabled=measuring || !groupReady || !poolFor(visibleGroups(),null).length;
           }
         });
-        pick.append(el('strong','',node));
+        const info=el('span','nodeinfo');
+        const [city,...parts]=node.split('-');
+        if(city && parts.length && parts.join('-')) {
+          info.append(el('strong','',city),el('span','detail',parts.join('-')));
+          pick.setAttribute('aria-label',node);
+          pick.append(info);
+        } else pick.append(el('strong','',node));
         if (current) {
           pick.classList.add('selected'); pick.setAttribute('aria-current','true');
           pick.append(el('span','check','✓'));
@@ -665,16 +723,15 @@
         pick.disabled=locked && !current;
         row.append(pick); list.append(row);
       }
-      sheet(name,issue || (locked?'已锁定 · '+pins.get(name):'选择节点'),[list],controls);
+      sheet(name,issue || (locked?'固定出口 · '+pins.get(name):'选择节点'),[list],[stamp,measure]);
       picker={name,measure};
       for (const [n,label] of labels) pickerLabels.set(n,label);
+      updateTime();
     }
     async function measureAll() {
       if (busy || measuring || !groupReady) return;
       measuring=true;
-      const epoch=generation, nodes=poolFor(visibleGroups(),null);
-      $('measure').disabled=true;
-      set('measure','测速中…');
+      const epoch=generation, nodes=poolFor(groups,picker.name);
       if (picker) {picker.measure.disabled=true;picker.measure.textContent='测速中…';}
       try {
         const measured=await measurePool((op,item)=>{
@@ -685,16 +742,17 @@
           note('已测 '+measured.total+' 个节点，'+measured.passed+' 个返回延迟。');
       } finally {
         measuring=false;
-        set('measure','测延迟');
-        $('measure').disabled=busy || !groupReady;
         if (picker) {picker.measure.disabled=busy || !poolFor(groups,picker.name).length;picker.measure.textContent='测延迟';}
       }
     }
-    $('measure').onclick=()=>measureAll();
     for (const b of tabs) b.onclick=()=>navigate(b.dataset.tab);
     for (const b of modes) b.onclick=()=>{
       const wanted=modeName(b.dataset.mode);
       if (busy || !modeWritable || b.disabled || !wanted || wanted===currentMode) return;
+      if(pins.size && wanted!=='rule') {
+
+        sheet('分流模式已锁定','先解除 '+[...pins.keys()].join('、')+' 的节点锁定。点击首页对应的策略组图标即可解锁。',[],[button('button primary','知道了',closeSheet)]);return;
+      }
       return task('正在切换…',async()=>{
         try { currentMode=await applyMode(api,wanted); }
         catch (err) { await reload(); throw err; }
@@ -843,6 +901,7 @@
         confirm('替换配置地址？','会下载和校验新配置。此处不显示链接。', '确认替换并同步',
           () => syncOrRollback('apply',url));
       };
+      field.closest?.('details')?.addEventListener('toggle',e=>{if(!e.target.open)field.value='';});
       field.form?.addEventListener('submit', event => { event.preventDefault(); apply.click(); });
     }
     $('close').onclick = () => { if (!picker || !busy) closeSheet(); };
