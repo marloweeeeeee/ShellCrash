@@ -6,6 +6,7 @@ import subprocess
 import permanent_build
 
 import hashlib
+import json
 import os
 import re
 
@@ -217,11 +218,25 @@ def collect_panel_v2(permanent, source=None):
     if html.count(old) != 1 or files["web/app.js"].count(old.encode()) != 1:
         raise ValueError("Missing panel version marker")
     files["web/app.js"] = files["web/app.js"].replace(old.encode(), VERSION.encode())
+    fingerprints = []
     for asset in ("style.css", "app.js", "icon.png"):
         token = "@" + asset + "@"
         if html.count(token) != 1:
             raise ValueError("Missing asset marker " + asset)
-        html = html.replace(token, hashlib.sha256(files["web/" + asset]).hexdigest()[:16])
+        digest = hashlib.sha256(files["web/" + asset]).hexdigest()[:16]
+        html = html.replace(token, digest)
+        fingerprints.append(["eq", "REQUEST_URI", f"/{asset}?v={digest}"])
+
+    # SCRIPT_NAME resolves both / and /index.html. Only exact URLs emitted by
+    # this build can be cached for a year, never a stale or unknown query.
+    rule = ["if", ["eq", "SCRIPT_NAME", "/index.html"],
+            ["add-header", "Cache-Control", "no-cache"],
+            ["if", ["or", *fingerprints],
+             ["add-header", "Cache-Control", "public, max-age=31536000, immutable"]]]
+    files["libs/panel-cache.json"] = json.dumps({"request": [rule]}).encode()
+    files["panel.sh"] = permanent_build.replace(
+        files["panel.sh"], b"-c /dev/null",
+        b'-c /dev/null -H "$PWD/libs/panel-cache.json"')
     files["web/index.html"] = html.replace(old, VERSION).replace("@REV@", COMMIT[:10]).encode()
     files["libs/nodes.lua"] = (src / "nodes.lua").read_bytes()
     menu = "menus/6_core_config.sh"

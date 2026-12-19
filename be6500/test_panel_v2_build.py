@@ -29,7 +29,7 @@ class PanelV2Build(unittest.TestCase):
                                  "82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701")
                 with tarfile.open(old, "r:gz") as a, tarfile.open(new, "r:gz") as b:
                     self.assertEqual(set(b.getnames()) - set(a.getnames()),
-                                     {"web/icon.png", "libs/dashboard.lua", "libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh", "libs/managed-launch.sh"})
+                                     {"libs/panel-cache.json", "web/icon.png", "libs/dashboard.lua", "libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh", "libs/managed-launch.sh"})
                     retired = {n for n in a.getnames() if n.startswith(("menus/", "lang/")) and
                                n not in {"menus/6_core_config.sh", "menus/task_cmd.sh", "lang/chs/task_cmd.lang"}}
                     self.assertEqual(set(a.getnames()) - set(b.getnames()), retired | {
@@ -45,16 +45,24 @@ class PanelV2Build(unittest.TestCase):
                         "dns_direct_domains.list", "servers.list"})
                     delta = {name for name in set(a.getnames()) & set(b.getnames())
                              if a.extractfile(name).read() != b.extractfile(name).read()}
-                    self.assertEqual(delta, {"libs/get_config.sh", "menu.sh", "libs/set_cron.sh", "libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
+                    self.assertEqual(delta, {"panel.sh", "libs/get_config.sh", "menu.sh", "libs/set_cron.sh", "libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
                                              "web/index.html", "web/style.css", "web/app.js",
                                              "web/cgi-bin/profile", "libs/nodes.lua"})
                     self.assertEqual(b.extractfile("be6500-permanent.abi").read(), b"1\n")
                     v = panel_v2_build.VERSION.encode()
                     page = b.extractfile("web/index.html").read()
                     self.assertIn(b'name="shellcrash-panel-version" content="' + v + b'"', page)
+                    self.assertIn(b'-H "$PWD/libs/panel-cache.json"', b.extractfile("panel.sh").read())
+                    rule, = json.load(b.extractfile("libs/panel-cache.json"))["request"]
+                    self.assertEqual(rule[:3], ["if", ["eq", "SCRIPT_NAME", "/index.html"],
+                                                ["add-header", "Cache-Control", "no-cache"]])
+                    expected = ["or"]
                     for asset in ("style.css", "app.js", "icon.png"):
                         digest = hashlib.sha256(b.extractfile("web/" + asset).read()).hexdigest()
                         self.assertIn(f'{asset}?v={digest[:16]}"'.encode(), page)
+                        expected.append(["eq", "REQUEST_URI", f"/{asset}?v={digest[:16]}"])
+                    self.assertEqual(rule[3], ["if", expected, ["add-header", "Cache-Control",
+                                                               "public, max-age=31536000, immutable"]])
                     self.assertIn(panel_v2_build.COMMIT[:10].encode(), page)
                     self.assertIn(v, b.extractfile("web/app.js").read())
                     self.assertIn(b'data-panel-boot', page)
