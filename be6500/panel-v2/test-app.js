@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { createApi, applyMode, poolFor, measurePool, init, validUrl, PANEL_VERSION } = require('./app');
+const { createApi, applyMode, poolFor, measurePool, init, validUrl, PANEL_VERSION } = require(process.env.PANEL_TEST_APP || './app');
 const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
 const status = { slot:'a', running:true, applied_at:1760000000, can_rollback:true };
 const groups = [
@@ -206,7 +206,7 @@ function fakePage() {
 const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
 async function startup() {
-  assert.equal(PANEL_VERSION,'0.6.5-permanent-preview');
+  assert.ok(PANEL_VERSION);
   for (const issue of ['stale-html','missing-meta','missing-control','no-fetch','embedded']) {
     const { doc, ids } = fakePage();
     let requests = 0, refreshes = 0;

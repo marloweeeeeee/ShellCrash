@@ -5,7 +5,32 @@ from pathlib import Path
 import subprocess
 import permanent_build
 
-VERSION = "0.6.5-permanent-preview"
+import hashlib
+import os
+import re
+
+
+def revision():
+    root = Path(__file__).resolve().parent
+    if "BE6500_COMMIT" in os.environ:
+        commit, stamp = os.environ["BE6500_COMMIT"], os.environ["BE6500_EPOCH"]
+    else:
+        try:
+            commit, stamp = subprocess.check_output(
+                ["git", "log", "-1", "--format=%H %ct"], cwd=root,
+                stderr=subprocess.DEVNULL, text=True).split()
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            return "local", 0
+    if not re.fullmatch("[0-9a-f]{40}", commit) or not stamp.isdecimal():
+        raise ValueError("Invalid revision")
+    return commit, int(stamp)
+
+
+COMMIT, EPOCH = revision()
+NUMBER = Path(__file__).with_name("VERSION").read_text().strip()
+if not re.fullmatch(r"(?:0|[1-9][0-9]{0,2})(?:[.](?:0|[1-9][0-9]{0,2})){2}", NUMBER):
+    raise ValueError("Invalid VERSION")
+VERSION = NUMBER + "-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js", "web/icon.png"))
 
@@ -55,7 +80,7 @@ def static_mtime():
     major, minor, patch = map(int, VERSION.split("-", 1)[0].split("."))
     if not all(0 <= v < 1000 for v in (major, minor, patch)):
         raise ValueError("Panel version outside deterministic mtime range")
-    return timegm((2026, 12, 1, 0, 0, 0)) + major * 1000000 + minor * 1000 + patch
+    return max(EPOCH, timegm((2026, 12, 1, 0, 0, 0)) + major * 1000000 + minor * 1000 + patch)
 
 
 def tune_runtime(files, src):
@@ -189,9 +214,15 @@ def collect_panel_v2(permanent, source=None):
         files[new] = (src / old).read_bytes()
     html = files["web/index.html"].decode()
     old = "@PANEL_VERSION@"
-    if html.count(old) != 3:
-        raise ValueError("Expected the panel version marker and two versioned asset URLs")
-    files["web/index.html"] = html.replace(old, VERSION).encode()
+    if html.count(old) != 1 or files["web/app.js"].count(old.encode()) != 1:
+        raise ValueError("Missing panel version marker")
+    files["web/app.js"] = files["web/app.js"].replace(old.encode(), VERSION.encode())
+    for asset in ("style.css", "app.js", "icon.png"):
+        token = "@" + asset + "@"
+        if html.count(token) != 1:
+            raise ValueError("Missing asset marker " + asset)
+        html = html.replace(token, hashlib.sha256(files["web/" + asset]).hexdigest()[:16])
+    files["web/index.html"] = html.replace(old, VERSION).replace("@REV@", COMMIT[:10]).encode()
     files["libs/nodes.lua"] = (src / "nodes.lua").read_bytes()
     menu = "menus/6_core_config.sh"
     old = '        groups|select|measure) direct_nodes "$1" ;;'

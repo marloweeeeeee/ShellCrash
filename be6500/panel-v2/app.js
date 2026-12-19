@@ -2,7 +2,7 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.6.5-permanent-preview';
+  const PANEL_VERSION = '@PANEL_VERSION@';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     overview: 12000, info: 4000, pin: 12000, unpin: 12000, status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
@@ -791,7 +791,7 @@
       });
     };
     async function loadInfo() {
-      set('version',PANEL_VERSION);
+      set('version', [PANEL_VERSION, meta.getAttribute('data-revision')].filter(Boolean).join(' · '));
       set('duration',duration());
       await api('core-version').then(v=>set('core-note',v)).catch(()=>set('core-note','暂不可用'));
       readRules().catch(()=>set('rules-time','暂不可用'));

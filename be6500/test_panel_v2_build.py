@@ -52,15 +52,18 @@ class PanelV2Build(unittest.TestCase):
                     v = panel_v2_build.VERSION.encode()
                     page = b.extractfile("web/index.html").read()
                     self.assertIn(b'name="shellcrash-panel-version" content="' + v + b'"', page)
-                    self.assertIn(b'href="style.css?v=' + v + b'"', page)
-                    self.assertIn(b'src="app.js?v=' + v + b'"', page)
+                    for asset in ("style.css", "app.js", "icon.png"):
+                        digest = hashlib.sha256(b.extractfile("web/" + asset).read()).hexdigest()
+                        self.assertIn(f'{asset}?v={digest[:16]}"'.encode(), page)
+                    self.assertIn(panel_v2_build.COMMIT[:10].encode(), page)
+                    self.assertIn(v, b.extractfile("web/app.js").read())
                     self.assertIn(b'data-panel-boot', page)
                     self.assertNotIn(b'@PANEL_VERSION@', page)
                     self.assertGreater(panel_v2_build.static_mtime(), 0)
                     for name in panel_v2_build.STATIC_WEB:
                         self.assertEqual(b.getmember(name).mtime, panel_v2_build.static_mtime())
                         if name == "web/icon.png":
-                            self.assertIn(b'href="icon.png"',page)
+                            self.assertIn(b'href="icon.png?v=',page)
                             self.assertTrue(b.extractfile(name).read().startswith(b'\x89PNG\r\n\x1a\n'))
                         else:
                             self.assertEqual(a.getmember(name).mtime, 0)

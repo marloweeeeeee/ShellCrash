@@ -1,28 +1,10 @@
-# LAOBAI HOME v0.6.5
+# LAOBAI HOME
 
 BE6500 Pro 永久预览，ABI 1。保留原版、三槽配置、现有内核、电视绕过与自愈路径。面板仅用于可信局域网，沿用 192.168.31.1:9998、回环、来源和请求类型限制。无密码，禁止公网暴露。
 
 ## 构建和升级
 
-从仓库根目录运行
-
-```sh
-python3 -B be6500/build.py --panel-v2
-(cd dist && sha256sum -c ShellCrash-BE6500Pro-v0.6.5-permanent-preview.tar.gz.sha256)
-sha256sum be6500/permanent.sh be6500/permanent-slots.sh be6500/permanent-selection.lua
-```
-
-运行包 SHA-256 应为 `74162c06d6a2a6592d163417b4ae6e42f89317f8edbbba336806f8b0f71589c9`。
-
-从 v0.6.4 升级必须更新包外 permanent.sh。提前告知用户升级会短暂中断代理。在原服务运行、没有其他维护操作时，先备份现有管理器，核对下表。将新管理器临时文件放在 /data/shellcrash-be6500 同目录，保留 root 属主和私有权限，校验后原子替换。另两个文件摘要一致就不动。再用新管理器 stage → upgrade，不重新 provision，不改配置、SSH、UCI 和开机入口。旧版 /data/shellcrash-be6500/.service-stopped 不再读取。
-
-| 文件 | SHA-256 |
-|---|---|
-| permanent-selection.lua | 8e0d717501935d724ac1be01c9d7bb837d8190bcd7bc042b818732b011433ae3 |
-| permanent-slots.sh | 71e03d42d41b55da0d887534e5380d22bade9513f742a890f0ad8f53d2c98302 |
-| permanent.sh | b5648782451b732b14e846d7a16ceccf3f49ceaafa303799b676bb972141aa50 |
-
-如需降级，先用现管理器回退程序包，恢复配套的包外文件。旧版和原版不执行组锁，不应在未核实出口前使用依赖固定出口的应用。
+见 [发布流程](../RELEASE.md) 和 [升级说明](../UPGRADE.md)。
 
 ## v0.6.5 服务控制
 

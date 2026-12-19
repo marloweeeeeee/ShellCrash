@@ -2,12 +2,12 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark"><meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="家庭网络"><link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-title" content="家庭网络"><link rel="apple-touch-icon" href="icon.png?v=@icon.png@">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
 <title>LAOBAI HOME · 家庭网络</title>
-<meta name="shellcrash-panel-version" content="@PANEL_VERSION@">
-<link rel="stylesheet" href="style.css?v=@PANEL_VERSION@"></head><body>
+<meta name="shellcrash-panel-version" content="@PANEL_VERSION@" data-revision="@REV@">
+<link rel="stylesheet" href="style.css?v=@style.css@"></head><body>
 <svg aria-hidden="true" style="position:absolute;width:0;height:0" xmlns="http://www.w3.org/2000/svg"><defs>
 <symbol id="ico-g0" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol><symbol id="ico-g1" viewBox="0 0 24 24"><path d="M12 2Q13 11 22 12Q13 13 12 22Q11 13 2 12Q11 11 12 2Z"/></symbol><symbol id="ico-g2" viewBox="0 0 24 24"><path d="M6 5Q6 2 9 4L20 11Q22 12 20 13L9 20Q6 22 6 19Z"/></symbol><symbol id="ico-g3" viewBox="0 0 24 24"><path d="M2 11 21 3l-4 18-7-6-4 3 .5-5L2 11ZM7 13l9-5-6 7"/></symbol><symbol id="ico-g4" viewBox="0 0 24 24"><path d="M8 6h8q4 0 5 7l1 5q-1 4-6-2H8q-5 6-6 2l1-5q1-7 5-7ZM6 11h4m-2-2v4m7-1h.1m2-2h.1"/></symbol><symbol id="ico-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
 <symbol id="ico-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
@@ -51,7 +51,7 @@
 </main>
 <dialog id="dialog" aria-labelledby="sheet-title"><div class="sheet"><div class="sheet-head"><h2 id="sheet-title"></h2><button type="button" class="close" id="close" aria-label="关闭">×</button></div><p class="lede" id="sheet-note"></p><div id="sheet-content"></div><div class="actions" id="sheet-actions"></div></div></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
-<script src="app.js?v=@PANEL_VERSION@" defer></script>
+<script src="app.js?v=@app.js@" defer></script>
 <script>
 (function () {
   function stalePage() {
