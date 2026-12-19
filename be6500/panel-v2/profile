@@ -63,6 +63,9 @@ run() { env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh profile "$1" 
 case "$QUERY_STRING" in
     service)
         out=$(mktemp /tmp/sc-panel.XXXXXX) || reply '503 Service Unavailable' '{"error":"storage"}'
+        flag=/data/shellcrash-be6500/.service-stopped
+        if [ "$desired" = stop ]; then : > "$flag" || reply '503 Service Unavailable' '{"error":"storage"}';
+        else rm -f "$flag"; fi
         env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh -s "$desired" > "$out" 2>&1
         rc=$?; rm -f "$out"
         if [ "$rc" = 0 ]; then

@@ -2,7 +2,7 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.6.3-permanent-preview';
+  const PANEL_VERSION = '0.6.4-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     overview: 12000, info: 4000, pin: 12000, unpin: 12000, status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
@@ -917,10 +917,16 @@
         let result = null, rejected = null;
         try { result = await api('service', action); } catch (err) { rejected = err; }
         results.clear();
-        const issue = await reload();
-        if (tab==='manage' && !issue) loadInfo();
+        const wantRunning = action !== 'stop';
+        let issue = await reload();
+        for (let i = 0; i < 8 && status?.running !== wantRunning; i++) {
+          await new Promise(r => setTimeout(r, 1000));
+          issue = await reload();
+        }
+        if (tab==='manage') loadInfo();
         if (rejected) note((errors[rejected.code] || errors.failed) + (issue ? ' 当前状态也未确认。' : ''), true);
-        else note(done[result] + (issue ? ' 本次没有读回全部状态。' : ''), Boolean(issue));
+        else if (status?.running !== wantRunning) note('操作已执行，但状态未确认，请稍后刷新。', true);
+        else note(done[result]);
       });
     }
     for (const b of actions) b.onclick = () => {

@@ -590,6 +590,7 @@ health_event() (
     printf '%s %s %s\n' "$(date +%s)" "$reason" "$1" >"$event.new" && mv -f "$event.new" "$event"
 )
 health_tick() {
+    [ ! -e "$base/.service-stopped" ] || return 0
     [ ! -e "$base/.health-stop" ] && [ ! -d "$profile_lock" ] && [ -s "$runtime/crash_start_time" ] &&
         owned_direct && owns_core "$shared/CrashCore.raw" || return 0
     hp=$pids
