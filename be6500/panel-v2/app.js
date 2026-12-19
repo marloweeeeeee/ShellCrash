@@ -2,10 +2,10 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.4.15-permanent-preview';
+  const PANEL_VERSION = '0.5.0-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
-    status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
+    overview: 12000, info: 4000, pin: 12000, unpin: 12000, status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
     'core-check': 15000, rules: 10000, 'update-rules': 100000,
     select: 12000, measure: 22000, refresh: 400000, rollback: 400000, apply: 400000
   });
@@ -44,7 +44,6 @@
   const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
   const fail = code => Object.assign(new Error(errors[code] || errors.failed), { code });
   const modeName = value => typeof value === 'string' && own(labels, value) ? value : null;
-  const aiGroup = name => /(^|[^a-z0-9])ai([^a-z0-9]|$)|人工智能/i.test(name);
   const validName = value => typeof value === 'string' && value.length > 0 &&
     value !== '.' && value !== '..' && !/[\x00-\x1f\x7f]/.test(value) &&
     new TextEncoder().encode(value).length <= 1024;
@@ -58,7 +57,7 @@
 
   function bodyFor(op, item) {
     if (!own(routes, op)) throw fail('invalid');
-    if (op === 'select' || op === 'measure') {
+    if (['select','measure','pin','unpin'].includes(op)) {
       if (!object(item) || !validName(item.group) || !validName(item.node)) throw fail('invalid');
       return item.group + '\n' + item.node + '\n';
     }
@@ -77,6 +76,22 @@
   function normalize(op, data) {
     if (!object(data)) throw fail('malformed');
     switch (op) {
+      case 'info':
+        return data;
+      case 'pin':
+      case 'unpin':
+        if (data.result !== op) throw fail('malformed');
+        return op;
+      case 'overview': {
+        const status = normalize('status',data.status);
+        status.uptime = Number.isSafeInteger(data.status.uptime) ? data.status.uptime : null;
+        status.panelVersion = PANEL_VERSION;
+        status.unavailable = data.status.unavailable === true;
+        if (!object(data.pins) || !object(data.delays)) throw fail('malformed');
+        const pins = new Map(Object.entries(data.pins));
+        for (const [g,n] of pins) if (!validName(g) || !validName(n)) throw fail('malformed');
+        return {status,groups:normalize('groups',data),pins,delays:data.delays};
+      }
       case 'groups': {
         if (!Array.isArray(data.groups)) throw fail('malformed');
         const seen = new Set();
@@ -209,7 +224,7 @@
     const subject = {
       status:'运行状态', groups:'策略组', rules:'规则集状态', 'core-check':'官方版本'
     }[op];
-    const retry = op === 'rules' ? '请稍后从管理页重读。' :
+    const retry = op === 'rules' ? '请稍后从设置重读。' :
       op === 'core-check' ? '请稍后手动检查。' : '请点右上角「刷新」重读。';
     switch (err && err.code) {
       case 'timeout': return '读取' + subject + '超时。' + retry;
@@ -218,45 +233,6 @@
       case 'forbidden': return errors.forbidden;
       default: return '暂时读不到' + subject + '。' + retry;
     }
-  }
-
-  // Ask the same authoritative group list before writes and once after all writes;
-  // an ambiguous transport error is never reported as either success or failure
-  // without observing the final setting.
-  async function applySelected(api, node, selection, step = () => {}, nodesOnly = false) {
-    if (!validName(node) || !Array.isArray(selection) ||
-        !selection.every(validName) || selection.length === 0) throw fail('invalid');
-    const list = await api('groups');
-    const allowed = new Map(list.map(g => [g.name, g]));
-    const knownGroups = new Set(allowed.keys());
-    const outcome = [];
-    for (const name of new Set(selection)) {
-      const g = allowed.get(name);
-      if (!g || !g.choices.includes(node) || (nodesOnly && choiceKind(g,node,knownGroups) !== 'node')) {
-        outcome.push({ name, result: 'unavailable' });
-        continue;
-      }
-      if (g.now === node) { outcome.push({ name, result: 'unchanged' }); continue; }
-      step(name);
-      let error = null, notSaved = false;
-      try { notSaved = await api('select', { group: name, node }) === 'selected_not_saved'; }
-      catch (err) { error = err?.code || 'network'; }
-      outcome.push({ name, result: 'attempted', error, notSaved });
-    }
-    let groups = null;
-    try { groups = await api('groups'); } catch (_) {}
-    const after = groups && new Map(groups.map(g => [g.name, g.now]));
-    for (const v of outcome) {
-      if (v.result === 'attempted') {
-        v.result = after && after.has(v.name) ?
-          (after.get(v.name) === node ? 'confirmed' : 'not-selected') : 'unknown';
-      } else if (v.result === 'unchanged') {
-        // Another client may have changed it since the first read.
-        v.result = after && after.has(v.name) ?
-          (after.get(v.name) === node ? 'unchanged' : 'not-selected') : 'unknown';
-      }
-    }
-    return { outcome, groups };
   }
 
   async function applyMode(api, requested) {
@@ -353,7 +329,7 @@
     if (win.top !== win.self) return null;
     const $ = id => doc.getElementById(id);
     const required = [
-      'overview','pool','manage','groups','nodes','measure',
+      'overview','manage','groups','measure',
       'actual-mode','mode-hint','sync-time','dialog','sheet-title','sheet-note',
       'sheet-content','sheet-actions','close','toast','reload','run-state','panel-error'
     ];
@@ -379,7 +355,14 @@
     let currentMode = null, modeWritable = false, groupReady = false, busy = false, timer;
     let readIssue = null;
     const results = new Map();
-    const latencyLabels = new Map();
+    let pins = new Map(), picker = null, openedAt = 0;
+    const rows = new Map(), pickerLabels = new Map();
+    function duration() {
+      if (!status?.running || status.uptime == null) return '';
+      const m = Math.floor((status.uptime + (Date.now()-openedAt)/1000)/60);
+      return '已运行 ' + (m>=1440 ? Math.floor(m/1440)+' 天 ' : '') +
+        (m>=60 ? Math.floor(m/60)%24+' 小时 ' : '') + m%60+' 分钟';
+    }
 
     function el(type, css, str) {
       const n = doc.createElement(type);
@@ -420,24 +403,37 @@
       return groups.filter(g => g.name !== 'GLOBAL' || currentMode == null || currentMode === 'global');
     }
     function delayText(v) {
-      return v?.waiting ? '测试中…' : v?.delay != null ? v.delay + ' ms' : v?.error ? '未测得' : '';
+      return v?.waiting ? '测试中…' : v?.error ? '未测得' : v?.delay != null ? v.delay + ' ms' : '';
     }
     function recordDelay(name, value) {
-      results.set(name, value);
-      const label = latencyLabels.get(name);
-      if (label) label.textContent = delayText(value);
+      if (value?.delay) value.time = Math.floor(Date.now()/1000);
+      else {
+        const prior=results.get(name);
+        if (prior?.time) value={...value,time:prior.time,delay:prior.delay};
+      }
+      results.set(name,value);
+      for (const g of groups) if (g.now===name && rows.has(g.name))
+        rows.get(g.name).delay.textContent = delayText(value);
+      if (pickerLabels.has(name)) pickerLabels.get(name).textContent = delayText(value);
+      updateTime();
+    }
+    function updateTime() {
+      let latest=0;
+      for (const v of results.values()) latest=Math.max(latest,v?.time || 0);
+      set('measured-at',latest ? '最近测速 · '+fmtTime(latest) : '');
     }
     function empty(list, text) {
       const item = el('li');
       item.append(el('p', 'hint', text));
       list.append(item);
     }
-    function groupIcon(name) {
-      if (/视频|流媒体|stream/i.test(name)) return 'play';
-      if (/通讯|聊天|telegram/i.test(name)) return 'chat';
-      if (aiGroup(name)) return 'star';
-      if (/全局|global/i.test(name)) return 'globe';
-      return 'bolt';
+    function updateRow(g) {
+      const r=rows.get(g.name);
+      if (!r) return;
+      r.current.textContent=g.now || '未报告';
+      if (pins.has(g.name)) r.lock.removeAttribute('hidden'); else r.lock.setAttribute('hidden','');
+      r.delay.textContent=delayText(results.get(g.now));
+      if (pins.has(g.name) && pins.get(g.name)!==g.now) r.delay.textContent='锁定异常';
     }
     function render() {
       $('run-state').setAttribute('data-live',String(status?.running === true));
@@ -449,65 +445,61 @@
         b.disabled = busy || !modeWritable || !modeName(b.dataset.mode);
         b.setAttribute('aria-pressed', String(currentMode !== null && b.dataset.mode === currentMode));
       }
-      set('sync-time', status?.applied ? '当前配置应用时间 · ' + fmtTime(status.applied) : '当前配置应用时间未确认');
+      set('sync-time', status?.applied ? '应用于 ' + fmtTime(status.applied) : '当前配置应用时间未确认');
       const shown = visibleGroups();
-      set('group-count', groupReady ? shown.length + ' 组' : '策略组未确认');
-      set('node-count', groupReady ? poolFor(shown, null).length + ' 个节点' : '节点未确认');
+      set('uptime',duration());
+      updateTime();
+      rows.clear();
       $('groups').replaceChildren();
       for (const g of shown) {
-        const row = el('li'), b = button('row', undefined, () => showGroupPicker(g.name));
-        b.setAttribute('aria-haspopup', 'dialog');
-        const ico = el('span', 'gicon');
-        ico.append(icon(groupIcon(g.name)));
-        const title = el('span');
-        title.append(el('strong', '', g.name));
-        const current = el('span', 'value', g.now || '未报告');
-        if (aiGroup(g.name)) current.append(el('span', 'tag', '专线'));
-        b.append(ico, title, current, icon('chev','chev'));
-        b.disabled = busy || !groupReady;
+        const row=el('li'), b=button('row',undefined,()=>showGroupPicker(g.name));
+        const label=el('span','group-label'), lock=icon('lock','lock');
+        label.append(el('strong','',g.name),lock);
+        const current=el('span','current'), delay=el('span','latency');
+        rows.set(g.name,{current,delay,lock});
+        updateRow(g);
+        b.setAttribute('aria-haspopup','dialog');
+        b.disabled=busy || !groupReady;
+        b.append(label,current,delay,icon('chev','chev'));
         row.append(b);
         $('groups').append(row);
       }
-      if (shown.length === 0) empty($('groups'), !groupReady ? '未读到策略组。' : '没有可手动切换的策略组。');
-      $('nodes').replaceChildren();
-      latencyLabels.clear();
-      const candidates = poolFor(shown, null);
-      $('measure').disabled = measuring || busy || !groupReady || !candidates.length;
-      for (const data of candidates) {
-        const item = el('li'), b = button('row', undefined, () => selectNode(data.name));
-        b.disabled = busy || !groupReady;
-        const body = el('span');
-        body.append(el('strong', '', data.name), el('span','detail',
-          data.using.join(' · ') || '未使用'));
-        const latency = el('span', 'value', delayText(results.get(data.name)));
-        latencyLabels.set(data.name, latency);
-        b.append(body, latency, icon('chev', 'chev'));
-        item.append(b);
-        $('nodes').append(item);
+      if (!shown.length) empty($('groups'),groupReady ? '没有可用策略组' : '暂未读取策略组');
+      $('measure').disabled = measuring || busy || !groupReady || !poolFor(shown,null).length;
+      const protectedMode=pins.size>0;
+      if (protectedMode && groupReady) {
+        set('mode-hint',currentMode==='rule' ? '已锁定 '+pins.size+' 组 · 解锁后可更改模式' : '锁定异常，请恢复分流模式');
+        for (const b of modes) if (b.dataset.mode!=='rule') b.disabled=true;
       }
-      if (candidates.length === 0) empty($('nodes'), !groupReady ? '未读到节点。' : shown.length ?
-        '未读到明确标为节点的选项。可在首页按策略组选择。' : '没有可手动切换的节点。');
+      const missing=groupReady ? [...pins].filter(([name])=>!shown.some(g=>g.name===name)) : [];
+      for (const [name,node] of missing) {
+        const row=el('li');
+        row.append(button('row','解锁缺失组 · '+name,()=>unlock(name,node)));
+        $('groups').append(row);
+      }
       for (const b of actions) {
         switch (b.dataset.action) {
           case 'sync': b.disabled = busy || !status?.slot; break;
           case 'rollback': b.disabled = busy || status?.rollback !== true; break;
           case 'rules': b.disabled = busy || status?.running !== true; break;
-          case 'core':
-          case 'status': b.disabled = busy; break;
+          case 'core': b.disabled = busy; break;
         }
       }
+      for (const b of tabs) b.disabled=busy;
       if ($('reload')) $('reload').disabled = busy;
       if ($('subscription-url')) $('subscription-url').disabled = busy || !status;
       if ($('subscription-apply')) $('subscription-apply').disabled = busy || !status;
     }
     function navigate(to) {
-      if (!['overview','pool','manage'].includes(to)) return;
+      if (!['overview','manage'].includes(to)) return;
       tab = to;
-      for (const x of ['overview','pool','manage']) $(x).hidden = x !== tab;
+      for (const x of ['overview','manage']) $(x).hidden = x !== tab;
       for (const b of tabs) {
         if (b.dataset.tab === tab) b.setAttribute('aria-current','page');
         else b.removeAttribute('aria-current');
       }
+      if (tab==='manage' && !busy) loadInfo();
+      else set('uptime',duration());
       win.scrollTo?.(0,0);
     }
     // iOS can pass a drag at either end of a modal to the page underneath.
@@ -523,7 +515,8 @@
       // Native close is queued and may arrive after another sheet opens.
       if (dialog.open || !page) return;
       const {x,y,top} = page;
-      page = touchY = null;
+      page = touchY = picker = null;
+      pickerLabels.clear();
       $('sheet-content').replaceChildren();
       $('sheet-actions').replaceChildren();
       doc.documentElement.removeAttribute('data-sheet-open');
@@ -544,6 +537,7 @@
       }
     }, {passive:false});
     function sheet(title, text, content = [], controls = []) {
+      picker=null; pickerLabels.clear();
       set('sheet-title', title);
       set('sheet-note', text);
       $('sheet-content').replaceChildren(...content);
@@ -572,20 +566,23 @@
     async function reload() {
       groupReady = false;
       let issue = null;
-      const [info, list, mode] = await Promise.allSettled([api('status'),api('groups'),api('mode')]);
-      status = info.status === 'fulfilled' ? info.value : null;
-      if (!status) issue = readError('status', info.reason);
-      if (status?.running !== true) {
-        groups = [];
-        currentMode = status?.mode || null;
-        modeWritable = false;
-        groupReady = Boolean(status);
-      } else {
-        groups = list.status === 'fulfilled' ? list.value : [];
-        groupReady = list.status === 'fulfilled';
-        if (!groupReady) issue = readError('groups', list.reason);
-        modeWritable = mode.status === 'fulfilled';
-        currentMode = modeWritable ? mode.value : status.mode;
+      try {
+        const data=await api('overview');
+        status=data.status; groups=data.groups; pins=data.pins;
+        openedAt=Date.now();
+        groupReady=status.running && !status.unavailable;
+        if (status.unavailable) issue=readError('groups',{});
+        currentMode=status.mode;
+        modeWritable=groupReady && Boolean(currentMode);
+        if (!measuring) {
+          results.clear();
+          for (const [n,v] of Object.entries(data.delays)) {
+            if (Number.isInteger(v?.delay) && Number.isSafeInteger(v.time)) results.set(n,v);
+          }
+        }
+      } catch (err) {
+        status=null; groups=[]; currentMode=null; modeWritable=false;
+        issue=readError('status',err);
       }
       readIssue = issue;
       return issue;
@@ -599,152 +596,123 @@
       catch (err) { note(errors[err?.code] || errors.failed, true); }
       finally { busy = false; render(); }
     }
-    function showGroupPicker(name) {
+    function unlock(name,node) {
+      confirm('解除锁定？',name+' · '+node,'确认解锁',()=>pinChange('unpin',name,node));
+    }
+    function pinChange(op,group,node) {
+      return task('正在保存…',async()=>{
+        try {
+          await api(op,{group,node});
+          if (op==='pin') pins.set(group,node); else pins.delete(group);
+          note(op==='pin' ? '已锁定 '+node : '已解锁 '+group);
+        } catch {
+          await reload();
+          note('未确认锁定状态，请核对当前节点及分流模式。',true);
+        }
+      });
+    }
+    function showGroupPicker(name,issue='') {
       if (busy || !groupReady) return;
-      const group = visibleGroups().find(g => g.name === name);
+      const group=groups.find(g=>g.name===name);
       if (!group) return;
-      const list = el('ul', 'list');
-      const knownGroups = new Set(groups.map(g => g.name));
-      for (const node of group.choices) {
-        const row = el('li');
-        const pick = button('row', undefined, () => {
-          if (busy || !groupReady || !dialog.open) return;
-          closeSheet();
-          if (node !== group.now) changeSelection(node, [name]);
+      const locked=pins.has(name), known=new Set(groups.map(g=>g.name));
+      const list=el('ul','list'), labels=new Map();
+      const measure=button('button',measuring?'测速中…':'测延迟',()=>measureAll());
+      measure.disabled=measuring || !poolFor(groups,name).length;
+      const controls=[measure];
+      if (locked) controls.push(button('button','解除锁定',()=>unlock(name,pins.get(name))));
+      else if (currentMode==='rule' && name!=='GLOBAL' && choiceKind(group,group.now,known)==='node')
+        controls.push(button('button','锁定当前节点',()=>confirm('锁定 '+name+'？',
+          group.now+' · 锁定后仅可使用分流模式。','确认锁定',()=>pinChange('pin',name,group.now))));
+      const choices=group.choices.filter(n=>n!==group.now);
+      if (group.choices.includes(group.now)) choices.unshift(group.now);
+      for (const node of choices) {
+        const current=node===group.now, kind=choiceKind(group,node,known);
+        const row=el('li'), pick=button('row',undefined,async()=>{
+          if (busy || (locked && !current) || !dialog.open || !groupReady) return;
+          if (current) { closeSheet(); return; }
+          busy=true;
+          for (const b of controls) b.disabled=true;
+          set('sheet-note','正在切换至 '+node+'…');
+          try {
+            const r=await api('select',{group:name,node});
+            group.now=node;
+            updateRow(group);
+            closeSheet();
+            const unsaved=r==='selected_not_saved';
+            note(unsaved?'已切换，但未保存到重启后的选择。':name+' · '+node,unsaved);
+          } catch (err) {
+            const issue=errors[err.code] || errors.failed;
+            await reload();
+            busy=false;
+            render();
+            if (groups.some(g=>g.name===name)) showGroupPicker(name,pins.has(name)?'本组已锁定，请先解锁。':issue);
+            else set('sheet-note',issue+' 请关闭后刷新。');
+          } finally {
+            busy=false;
+            $('measure').disabled=measuring || !groupReady || !poolFor(visibleGroups(),null).length;
+          }
         });
-        pick.append(el('strong', '', node));
-        const kind = choiceKind(group, node, knownGroups);
-        const current = node === group.now;
+        pick.append(el('strong','',node));
         if (current) {
-          pick.classList.add('selected');
-          pick.setAttribute('aria-current', 'true');
+          pick.classList.add('selected'); pick.setAttribute('aria-current','true');
+          pick.append(el('span','check','✓'));
         }
-        const annotation = [current ? '当前使用' : '', kind === 'node' ? delayText(results.get(node)) : '', {
-          group:'跟随策略组', action:'内置动作', unknown:'类别未确认'
-        }[kind]].filter(Boolean).join(' · ');
-        if (annotation) pick.append(el('span', 'value', annotation));
-        row.append(pick);
-        list.append(row);
+        const detail=el('span','value',kind==='node'?delayText(results.get(node)):
+          ({group:'跟随策略组',action:'内置动作',unknown:'类别未确认'}[kind]));
+        if (kind==='node') labels.set(node,detail);
+        pick.append(detail);
+        pick.disabled=locked && !current;
+        row.append(pick); list.append(row);
       }
-      sheet(name, '只切换这个策略组。', [list], [button('button', '取消', () => closeSheet())]);
+      sheet(name,issue || (locked?'已锁定 · '+pins.get(name):'选择节点'),[list],controls);
+      picker={name,measure};
+      for (const [n,label] of labels) pickerLabels.set(n,label);
     }
-    function selectNode(name) {
-      if (busy || !groupReady) return;
-      const knownGroups = new Set(groups.map(g => g.name));
-      const list = visibleGroups().filter(g => g.choices.includes(name) && choiceKind(g,name,knownGroups) === 'node');
-      if (!list.length) return;
-      const box = el('div','list');
-      const checks = [];
-      const doIt = button('button primary', '应用到所选组', () => {
-        const selected = checks.filter(x => !x.disabled && x.checked).map(x => x.value);
-        if (!selected.length) return;
-        closeSheet();
-        changeSelection(name,selected,true);
-      });
-      doIt.disabled = true;
-      for (const g of list) {
-        const label = el('label','choice');
-        const c = el('input');
-        c.type = 'checkbox';
-        c.value = g.name;
-        c.checked = false;
-        c.disabled = g.now === name;
-        c.onchange = () => doIt.disabled = !checks.some(x => x.checked && !x.disabled);
-        label.append(c, el('span','',g.name + (c.disabled ? '（已在用）' :
-          aiGroup(g.name) ? '（专线，需明确勾选）' : '')));
-        checks.push(c); box.append(label);
-      }
-      sheet(name,'只切换勾选的组，不会默认勾选 AI 或其他策略组。',[box],
-        [button('button','取消', () => closeSheet()),doIt]);
-    }
-    function changeSelection(node, names, nodesOnly = false) {
-      // The CGI validates membership and reads the group back after PUT.
-      if (!nodesOnly && names.length === 1) return task('正在切换至 ' + node, async () => {
-        const group = names[0];
-        let result;
-        try { result = await api('select', {group,node}); }
-        catch (err) {
-          try { groups = await api('groups'); }
-          catch { groupReady = false; groups = []; }
-          throw err;
-        }
-        groups = groups.map(g => g.name === group ? {...g,now:node} : g);
-        const unsaved = result === 'selected_not_saved';
-        note(group + ' · ' + node + (unsaved ? ' 已切换，但未保存到重启后的选择。' : ''),unsaved);
-      });
-      return task('正在逐组切换并核对…', async () => {
-        const r = await applySelected(api,node,names,name => note('正在核对「' + name + '」…',false,true),nodesOnly);
-        groups = r.groups || groups;
-        groupReady = r.groups !== null;
-        const confirmed = r.outcome.filter(x => x.result === 'confirmed').length;
-        const same = r.outcome.filter(x => x.result === 'unchanged').length;
-        const notSaved = r.outcome.filter(x => x.result === 'confirmed' && x.notSaved).map(x => x.name);
-        const skipped = r.outcome.filter(x => x.result === 'unavailable').map(x => x.name);
-        const pending = r.outcome.filter(x => ['not-selected','unknown'].includes(x.result)).map(x => x.name);
-        let message = '已确认切换 ' + confirmed + ' 组。';
-        if (same) message += ' ' + same + ' 组本来就在用。';
-        if (notSaved.length) message += ' ' + notSaved.join('、') + ' 已切换，但未保存到重启后的选择。';
-        if (skipped.length) message += ' 已跳过 ' + skipped.join('、') + '（当前不可用）。';
-        if (pending.length) message += ' 未确认：' + pending.join('、') + '。';
-        if (!groupReady) message += ' 读回失败，请重新读取。';
-        note(message,!groupReady || pending.length > 0 || skipped.length > 0 || notSaved.length > 0);
-      });
-    }
-    $('measure').onclick = async () => {
+    async function measureAll() {
       if (busy || measuring || !groupReady) return;
-      measuring = true;
-      const epoch = generation;
-      const nodes = poolFor(visibleGroups(), null);
-      $('measure').disabled = true;
+      measuring=true;
+      const epoch=generation, nodes=poolFor(visibleGroups(),null);
+      $('measure').disabled=true;
       set('measure','测速中…');
-      for (const node of nodes) recordDelay(node.name,null);
+      if (picker) {picker.measure.disabled=true;picker.measure.textContent='测速中…';}
       try {
-        const measured = await measurePool((op,item) => {
-          if (epoch !== generation) throw fail('invalid');
+        const measured=await measurePool((op,item)=>{
+          if (epoch!==generation) throw fail('invalid');
           return api(op,item);
-        }, nodes, (name,value) => { if (epoch === generation) recordDelay(name,value); });
-        if (!busy && !dialog.open && tab === 'pool' && epoch === generation)
-          note('已测 ' + measured.total + ' 个节点，' + measured.passed + ' 个返回延迟。');
+        },nodes,(name,value)=>{ if(epoch===generation) recordDelay(name,value); });
+        if (!busy && !dialog.open && tab==='overview' && epoch===generation)
+          note('已测 '+measured.total+' 个节点，'+measured.passed+' 个返回延迟。');
       } finally {
-        measuring = false;
+        measuring=false;
         set('measure','测延迟');
-        $('measure').disabled = busy || !groupReady || !latencyLabels.size;
+        $('measure').disabled=busy || !groupReady;
+        if (picker) {picker.measure.disabled=busy || !poolFor(groups,picker.name).length;picker.measure.textContent='测延迟';}
       }
-    };
-    for (const b of tabs) b.onclick = () => navigate(b.dataset.tab);
-    for (const b of modes) b.onclick = () => {
-      const wanted = modeName(b.dataset.mode);
-      if (busy || !modeWritable || !wanted || wanted === currentMode) return;
-      confirm('切换到' + labels[wanted] + '？', '这会影响通过路由器的流量，不改保存的配置。',
-        '确认切换', () => task('正在切换运行模式并读回…', async () => {
-          try { currentMode = await applyMode(api,wanted); }
-          catch (err) { currentMode = err.observedMode || null; modeWritable = Boolean(currentMode); throw err; }
-          note('已确认当前为' + labels[currentMode] + '模式。');
-        }));
-    };
-    function statusDetails(core, coreVersion = null) {
-      const lines = [
-        status?.running ? '定制版正在运行。' : status ? '内核未运行。' : '运行状态未确认。',
-        core ? (coreVersion ? 'Mihomo 版本：' + coreVersion : '没有读到内核版本。') :
-          (status?.panelVersion ? '运行包版本：' + status.panelVersion : '当前状态接口没有报告运行包版本。'),
-        '当前配置应用时间：' + fmtTime(status?.applied),
-        status?.rollback ? '本地有可恢复的上一版。' : '没有确认可恢复的上一版。'
-      ];
-      return lines.map(x => el('p','detail',x));
     }
-    function showStatus(core) {
-      return task('正在读取路由器状态…', async () => {
-        let issue = null, coreVersion = null;
-        if (core) {
-          try { coreVersion = await api('core-version'); } catch (err) { issue = err; }
-          if (coreVersion) set('core-note', '当前 ' + coreVersion + ' · 可检查新版');
-        } else issue = await reload();
-        sheet(core ? 'Mihomo 内核' : '运行状态',
-          core ? '只读检查，不下载、不升级。' : '只显示后端实际返回的状态，不推测回退原因。',
-          statusDetails(core,coreVersion), core ?
-            [button('button primary','检查新版',checkCore)] : []);
-        note(issue ? (core ? '未读到内核版本，请检查当前接口。' : issue) : '', Boolean(issue));
+    $('measure').onclick=()=>measureAll();
+    for (const b of tabs) b.onclick=()=>navigate(b.dataset.tab);
+    for (const b of modes) b.onclick=()=>{
+      const wanted=modeName(b.dataset.mode);
+      if (busy || !modeWritable || b.disabled || !wanted || wanted===currentMode) return;
+      return task('正在切换…',async()=>{
+        try { currentMode=await applyMode(api,wanted); }
+        catch (err) { await reload(); throw err; }
+        note('已切换到'+labels[currentMode]);
       });
+    };
+    async function loadInfo() {
+      set('version',PANEL_VERSION);
+      set('duration',duration());
+      await api('core-version').then(v=>set('core-note',v)).catch(()=>set('core-note','暂不可用'));
+      readRules().catch(()=>set('rules-time','暂不可用'));
+      try {
+        const info=await api('info');
+        set('memory',info.rss ? (info.rss/1024).toFixed(1)+' MiB':'未读取');
+        const reasons={controller:'控制器无响应',dns:'DNS 监听缺失'};
+        const outcomes={restarting:'正在重启',recovered:'已恢复',fallback:'尝试回退原版'};
+        set('health',info.time ? fmtTime(info.time)+' · '+reasons[info.reason]+' · '+outcomes[info.outcome]:'本次接管暂无记录');
+      } catch { set('health','暂不可用'); }
     }
     function checkCore() {
       return task('正在查询官方版本…', async () => {
@@ -769,9 +737,12 @@
         }
       });
     }
+    let pendingRules=null;
     async function readRules() {
-      const rules = await api('rules');
-      set('rules-time', rules.length + ' 个规则集，' + rules.filter(rule=>rule.updatable).length + ' 个可独立更新');
+      if (!pendingRules) pendingRules=api('rules').finally(()=>{ pendingRules=null; });
+      const rules = await pendingRules;
+      const latest=rules.reduce((max,r)=>Math.max(max,Date.parse(r.updatedAt)||0),0);
+      set('rules-time', rules.length+' 个规则集'+(latest ? ' · 最近更新 '+fmtTime(latest/1000) : ''));
       return rules;
     }
     function ruleDetails(rules) {
@@ -840,6 +811,7 @@
         try { result = await api(op,item); } catch (err) { rejected = err; }
         results.clear();
         const issue = await reload();
+        if (tab==='manage' && !issue) loadInfo();
         if (rejected) {
           note((errors[rejected.code] || errors.failed) + (issue ? ' 当前状态也未确认。' : ''), true);
         } else {
@@ -852,10 +824,9 @@
     for (const b of actions) b.onclick = () => {
       if (busy || b.disabled) return;
       switch (b.dataset.action) {
-        case 'status': showStatus(false); break;
-        case 'core': showStatus(true); break;
+        case 'core': checkCore(); break;
         case 'rules': showRules(); break;
-        case 'sync': confirm('同步配置？','从已保存的地址下载并校验。配置变化时可能短暂中断代理。','确认同步',() => syncOrRollback('refresh')); break;
+        case 'sync': syncOrRollback('refresh'); break;
         case 'rollback': confirm('恢复上一版？','会恢复已保存的上一版配置和对应链接。','确认恢复',() => syncOrRollback('rollback')); break;
       }
     };
@@ -874,7 +845,8 @@
       };
       field.form?.addEventListener('submit', event => { event.preventDefault(); apply.click(); });
     }
-    $('close').onclick = closeSheet;
+    $('close').onclick = () => { if (!picker || !busy) closeSheet(); };
+    dialog.addEventListener('cancel', e=>{ if (picker && busy) e.preventDefault(); });
     function readPanel(successMessage) {
       return task('正在读取路由器状态…', async () => {
         const issue = await reload();
@@ -889,7 +861,7 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { createApi, applySelected, applyMode, poolFor, measurePool, init, labels, validUrl, PANEL_VERSION };
+    module.exports = { createApi, applyMode, poolFor, measurePool, init, labels, validUrl, PANEL_VERSION };
   } else if (root.document) {
     if (root.document.readyState === 'loading') {
       root.document.addEventListener('DOMContentLoaded', () => init(root.document, root), { once: true });

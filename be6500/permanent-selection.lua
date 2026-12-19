@@ -67,6 +67,19 @@ elseif op == "validate" then
 elseif op == "plan" then
     local map, d = read_state(arg[2]), decode()
     if not map or type(d.proxies) ~= "table" then fail() end
+    -- An older release may have saved a different choice. The managed
+    -- startup gate has already selected and verified every pinned member.
+    local dir = assert(arg[2]:match("^(.*)/groups%.v1$"))
+    local f = io.open(dir.."/pins.v1", "rb")
+    if f then
+        local data = f:read(16385)
+        f:close()
+        if not data or #data > 16384 or data:sub(1,1) ~= "{" then fail() end
+        for g,n in pairs(json.decode(data)) do
+            if not valid(g) or not valid(n) then fail() end
+            map[g] = n
+        end
+    end
     for _, g in ipairs(keys(map)) do
         local n = map[g]
         local p = d.proxies[g]

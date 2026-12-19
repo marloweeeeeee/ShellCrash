@@ -18,11 +18,11 @@ CONTENT_LENGTH=${CONTENT_LENGTH:-0}
 case "$CONTENT_LENGTH" in ''|*[!0-9]*) bad ;; esac
 [ "$CONTENT_LENGTH" -le 4096 ] || bad
 case "$QUERY_STRING" in
-    select|measure)
+    select|measure|pin|unpin)
         IFS= read -r group && IFS= read -r node || bad
         [ -n "$group" ] && [ -n "$node" ] || bad
         [ "$(printf '%s\n%s\n' "$group" "$node" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad ;;
-    groups|status|refresh|rollback|mode|core-version|core-check|rules|update-rules) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
+    overview|info|groups|status|refresh|rollback|mode|core-version|core-check|rules|update-rules) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
     set-mode)
         IFS= read -r desired || bad
         case "$desired" in rule|direct|global) ;; *) bad ;; esac
@@ -93,11 +93,17 @@ case "$QUERY_STRING" in
                 reply '200 OK' "$result" ;;
             *) reply '503 Service Unavailable' '{"error":"rules"}' ;;
         esac ;;
-    groups|select|measure)
+    overview|info)
+        result=$(run "$QUERY_STRING") || reply '503 Service Unavailable' '{"error":"busy"}'
+        case "$result" in
+            '{'*'}') reply '200 OK' "$result" ;;
+            *) reply '503 Service Unavailable' '{"error":"invalid"}' ;;
+        esac ;;
+    groups|select|measure|pin|unpin)
         result=$(printf '%s\n%s\n' "$group" "$node" | run "$QUERY_STRING") ||
             reply '503 Service Unavailable' '{"error":"nodes"}'
         case "$result" in
-            '{"groups":'*'}'|'{"delay":'*'}'|'{"result":"selected"}'|'{"result":"selected_not_saved"}') reply '200 OK' "$result" ;;
+            '{"result":"pin"}'|'{"result":"unpin"}'|'{"groups":'*'}'|'{"delay":'*'}'|'{"result":"selected"}'|'{"result":"selected_not_saved"}') reply '200 OK' "$result" ;;
             *) reply '503 Service Unavailable' '{"error":"nodes"}' ;;
         esac ;;
 esac

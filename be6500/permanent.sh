@@ -584,6 +584,11 @@ health_http() {
         { health_rc=$?; return 1; }
 }
 health_now() { read -r up rest </proc/uptime && echo "${up%%.*}"; }
+health_event() (
+    owned_app || exit 0
+    event="$live/configs/.last-health"
+    printf '%s %s %s\n' "$(date +%s)" "$reason" "$1" >"$event.new" && mv -f "$event.new" "$event"
+)
 health_tick() {
     [ ! -e "$base/.health-stop" ] && [ ! -d "$profile_lock" ] && [ -s "$runtime/crash_start_time" ] &&
         owned_direct && owns_core "$shared/CrashCore.raw" || return 0
@@ -613,15 +618,18 @@ health_tick() {
     transition_pending=yes
     if [ "$older_at" = 0 ] || [ "$((now-older_at))" -ge 1800 ]; then
         printf '%s\n' "$now 0 $now $last none" >"$hf" || return 1
+        health_event restarting || :
         logger -t sc-health "restart: $reason" || :
         if with_env managed_start >/dev/null 2>&1 && owns_core "$shared/CrashCore.raw" &&
             apply_tv_bypass && [ "$(with_env health_probe)" = ok ]; then
+            health_event recovered || :
             with_env restore >/dev/null 2>&1 || :
             transition_pending=no
             clear_marker
             return
         fi
     fi
+    health_event fallback || :
     : >"$base/.health-stop"
     logger -t sc-health "falling back to stock: $reason" || :
     if return_stock_if_needed; then

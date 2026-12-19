@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { createApi, applySelected, applyMode, poolFor, measurePool, init, validUrl, PANEL_VERSION } = require('./app');
+const { createApi, applyMode, poolFor, measurePool, init, validUrl, PANEL_VERSION } = require('./app');
 const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
 const status = { slot:'a', running:true, applied_at:1760000000, can_rollback:true };
 const groups = [
@@ -108,30 +108,6 @@ async function transport() {
 }
 
 async function operations() {
-  const actual = structuredClone(groups);
-  const writes=[];
-  let reads=0;
-  const response=await applySelected(async (op,p) => {
-    if (op==='groups') { reads++; return structuredClone(actual); }
-    writes.push(p);
-    if (p.group==='视频') { actual[0].now=p.node; return 'selected_not_saved'; }
-    if (p.group==='消息') throw {code:'network'};
-    if (p.group==='GLOBAL') { actual[3].now=p.node; throw {code:'network'}; }
-    throw Error('unselected write');
-  },'东京',['视频','消息','不存在','GLOBAL','视频']);
-  assert.equal(reads,2);
-  assert.deepEqual(writes.map(x=>x.group),['视频','消息','GLOBAL']);
-  assert.deepEqual(response.outcome.map(x=>x.result),['confirmed','not-selected','unavailable','confirmed']);
-  assert.equal(response.outcome[0].notSaved,true);
-  assert.equal(response.groups[1].now,'专线');
-  let first=true;
-  const noRead=await applySelected(async op=>{
-    if (op==='groups' && first) {first=false;return groups;}
-    if (op==='select') return 'selected_not_saved';
-    throw {code:'network'};
-  },'东京',['视频']);
-  assert.equal(noRead.groups,null);
-  assert.equal(noRead.outcome[0].result,'unknown');
   const modeCalls=[];
   assert.equal(await applyMode(async(op,value)=>{
     modeCalls.push([op,value]);
@@ -150,11 +126,6 @@ async function operations() {
   assert.ok(!unique.some(x=>['默认','DIRECT','待分类'].includes(x.name)));
   assert.deepEqual(poolFor(groups.map(({kinds,...legacy})=>legacy),null),[],
     'legacy untyped groups never turn routing choices into physical nodes');
-  const retyped = await applySelected(async op=>{
-    assert.equal(op,'groups','a stale choice is no longer an eligible physical node');
-    return [{name:'视频',now:'专线',choices:['专线','东京'],kinds:{'东京':'group'}}];
-  },'东京',['视频'],undefined,true);
-  assert.equal(retyped.outcome[0].result,'unavailable');
   const jobs=['慢','东京','东京 ','第四','第五','第六'].map(name=>({name,groups:['视频'],using:[]}));
   const pending=new Map(), sent=[];
   let max=0;
@@ -213,13 +184,13 @@ class El {
   all() { return [this,...this.children.flatMap(x=>x.all())]; }
 }
 function fakePage() {
-  const allIds=['overview','pool','manage','groups','nodes','measure','actual-mode',
+  const allIds=['overview','manage','groups','measure','health','memory','uptime','measured-at','actual-mode',
     'mode-hint','sync-time','dialog','sheet-title','sheet-note','sheet-content','sheet-actions','close','toast',
     'run-state','reload','rules-time','group-count','node-count','panel-error','subscription-url','subscription-apply'];
   const ids=Object.fromEntries(allIds.map(id=>[id,new El()]));
   const lists={};
   for (const [kind,keys] of Object.entries({
-    mode:['direct','rule','global'], tab:['overview','pool','manage'],
+    mode:['direct','rule','global'], tab:['overview','manage'],
     action:['rules','sync','rollback','core','status']
   })) lists['[data-'+kind+']']=keys.map(v=>{ const e=new El('button');e.dataset[kind]=v;return e; });
   const doc = {
@@ -234,7 +205,7 @@ function fakePage() {
 const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
 async function startup() {
-  assert.equal(PANEL_VERSION,'0.4.15-permanent-preview');
+  assert.equal(PANEL_VERSION,'0.5.0-permanent-preview');
   for (const issue of ['stale-html','missing-meta','missing-control','no-fetch','embedded']) {
     const { doc, ids } = fakePage();
     let requests = 0, refreshes = 0;
@@ -274,10 +245,8 @@ async function startup() {
       calls.push([op,opts.body]);
       if (behavior === 'stall') return new Promise(resolve=>{resolveLate=resolve;});
       if (behavior === 'network') throw Error('PRIVATE ERROR');
-      if (op === 'status') return json(status);
-      if (op === 'groups' && behavior === 'group-failure') return json({error:'busy'},409);
-      if (op === 'groups') return json({groups});
-      if (op === 'mode') return json({error:'invalid'},400); // old CGI: not an outage
+      if(op==='overview') return behavior==='group-failure' ? json({error:'busy'},409) :
+        json({status,groups,pins:{},delays:{}});
       throw Error('unexpected '+op);
     }
   };
@@ -295,8 +264,8 @@ async function startup() {
   assert.ok(!ids['panel-error'].textContent.includes('PRIVATE'));
   behavior = 'group-failure';
   await ids.reload.onclick();
-  assert.match(ids['panel-error'].textContent,/暂时读不到策略组.*刷新/);
-  assert.equal(ids['run-state'].textContent,'定制版运行中');
+  assert.match(ids['panel-error'].textContent,/暂时读不到运行状态.*刷新/);
+  assert.equal(ids['run-state'].textContent,'运行状态未确认');
   behavior = 'ok';
   await ids.reload.onclick();
   assert.equal(ids['panel-error'].hidden,true);
@@ -304,20 +273,25 @@ async function startup() {
   resolveLate(json({...status,running:false}));
   await flush();
   assert.equal(ids['run-state'].textContent,'定制版运行中','late timed-out result is ignored');
-  assert.deepEqual(calls,[
-    ...Array(3).fill([['status',''],['groups',''],['mode','']]).flat(),
-    ['status',''],['groups',''],['mode','']
-  ]);
+  assert.deepEqual(calls,Array(4).fill(['overview','']));
 }
 
 async function ui() {
   const { doc, ids, lists } = fakePage();
   const calls=[], probes=new Map();
-  const state=structuredClone(groups);
+  const state=structuredClone(groups), pins={};
+  let refuse=false;
   let mode='rule', supported=false;
   const win={scrollTo:(x,y)=>{win.scrollX=x;win.scrollY=y;},setTimeout:()=>0,fetch:async (url,opts) => {
     const op=url.split('?')[1];
     calls.push([op,opts.body]);
+    if(op==='overview')return json({status:{...status,mode:supported?mode:null,uptime:7200},groups:state,pins,delays:{'专线':{delay:62,time:1756000000}}});
+    if(op==='info')return json({rss:40960});
+    if(op==='pin'||op==='unpin') {
+      const [group,node]=opts.body.split('\n');
+      if(op==='pin')pins[group]=node;else delete pins[group];
+      return json({result:op});
+    }
     if(op==='status')return json(status);
     if(op==='groups')return json({groups:state});
     if(op==='mode')return supported ? json({mode}) : json({error:'invalid'},400);
@@ -335,6 +309,7 @@ async function ui() {
       return new Promise(resolve=>probes.set(node,resolve));
     }
     if(op==='select') {
+      if(refuse)return json({error:'nodes'},503);
       const [group,node]=opts.body.split('\n');
       state.find(g=>g.name===group).now=node;
       return json({result:'selected_not_saved'});
@@ -348,26 +323,27 @@ async function ui() {
   assert.ok(lists['[data-mode]'].every(b=>b.disabled));
   assert.equal(calls.some(x=>['rules','update-rules','core-version','core-check'].includes(x[0])),false,
     'no maintenance reads or writes on boot');
-  lists['[data-tab]'].find(x=>x.dataset.tab==='pool').click();
-  const node=ids.nodes.children.find(row=>row.children[0].all().some(x=>x.textContent==='东京'));
-  node.children[0].click();
-  const checks=ids['sheet-content'].all().filter(x=>x.tag==='input');
-  assert.ok(checks.some(x=>x.value==='AI 专线'));
-  assert.ok(checks.every(x=>!x.checked),'no group, especially AI, is checked by default');
-  assert.ok(ids['sheet-actions'].children[1].disabled);
-  const video=checks.find(x=>x.value==='视频');
-  video.checked=true; video.onchange();
-  ids['sheet-actions'].children[1].click();
-  await flush();
-  assert.deepEqual(calls.filter(x=>x[0]==='select'),[['select','视频\n东京\n']]);
+  assert.deepEqual(calls,[['overview','']]);
+  assert.equal(ids.uptime.textContent,'已运行 2 小时 0 分钟');
+  assert.ok(ids.groups.all().some(x=>x.textContent==='62 ms'));
+  const original=ids.groups.children[0];
+  original.children[0].click();
+  const pick=()=>ids['sheet-content'].all().find(x=>x.tag==='button'&&x.children[0]?.textContent==='东京');
+  refuse=true;
+  pick().click(); await flush();
+  assert.ok(ids.dialog.open);
+  assert.match(ids['sheet-note'].textContent,/未能确认/);
+  refuse=false;
+  pick().click(); await flush();
+  assert.equal(ids.dialog.open,false);
   assert.ok(ids.toast.textContent.includes('已切换，但未保存到重启后的选择'));
-  lists['[data-tab]'].find(x=>x.dataset.tab==='overview').click();
+  calls.length=0;
   const groupRow=()=>ids.groups.children.find(row=>row.children[0].all().some(x=>x.textContent==='消息')).children[0];
   const pickNode=(name)=>ids['sheet-content'].all().find(x=>x.tag==='button'&&x.children[0]?.textContent===name);
   const homeTab=lists['[data-tab]'].find(x=>x.dataset.tab==='overview');
   const onHome=()=>{
     assert.equal(ids.overview.hidden,false);
-    assert.equal(ids.pool.hidden,true);
+
     assert.equal(homeTab.getAttribute('aria-current'),'page');
   };
   win.scrollY=216;
@@ -401,56 +377,56 @@ async function ui() {
   assert.equal(ids.dialog.open,true);
   assert.equal(ids['sheet-title'].textContent,'消息');
   assert.equal(pickNode('专线').getAttribute('aria-current'),'true');
-  assert.ok(pickNode('专线').all().some(x=>x.textContent==='当前使用'));
+  assert.ok(pickNode('专线').all().some(x=>x.textContent==='✓'));
   assert.ok(pickNode('默认').all().some(x=>x.textContent==='跟随策略组'));
   assert.ok(pickNode('DIRECT').all().some(x=>x.textContent==='内置动作'));
   assert.ok(pickNode('待分类').all().some(x=>x.textContent==='类别未确认'));
   assert.equal(pickNode('常用'),undefined,'a group sheet only offers its own nodes');
-  ids['sheet-actions'].children[0].click();
+  ids.close.click();
   assert.equal(ids.dialog.open,false);
-  assert.equal(calls.filter(x=>x[0]==='select').length,1,'cancelling never makes a write');
+  assert.equal(calls.filter(x=>x[0]==='select').length,0,'cancelling never makes a write');
   onHome();
   groupRow().click();
   pickNode('专线').click();
   assert.equal(ids.dialog.open,false);
-  assert.equal(calls.filter(x=>x[0]==='select').length,1,'current node is a no-op');
+  assert.equal(calls.filter(x=>x[0]==='select').length,0,'current node is a no-op');
   onHome();
   groupRow().click();
   const beforePick=calls.length;
+  const oldRow=groupRow();
   pickNode('东京').click();
-  assert.equal(ids.dialog.open,false);
+  assert.equal(ids.dialog.open,true);
   onHome();
   await flush();
-  assert.deepEqual(calls.filter(x=>x[0]==='select'),[['select','视频\n东京\n'],['select','消息\n东京\n']]);
+  assert.deepEqual(calls.filter(x=>x[0]==='select'),[['select','消息\n东京\n']]);
   assert.equal(calls.length,beforePick+1);
   assert.ok(groupRow().all().some(x=>x.textContent==='东京'),'readback updates the same Home row');
   onHome();
   assert.equal(ids['sheet-actions'].children.length,0);
 
-  lists['[data-tab]'].find(x=>x.dataset.tab==='pool').click();
-  assert.equal(calls.some(x=>x[0]==='measure'),false,'no auto-probes on boot, selecting, or visiting the pool');
+  assert.equal(oldRow,groupRow());
+  assert.equal(calls.some(x=>x[0]==='measure'),false);
   ids.measure.click();
   const before=calls.length;
   assert.equal(probes.size,3);
   assert.equal(ids.measure.disabled,true);
   assert.equal(ids.reload.disabled,false);
   ids.measure.click();
-  assert.equal(calls.length,before,'cannot duplicate an active batch');
-  const rowFor=(name)=>ids.nodes.children.find(row=>row.all().some(x=>x.textContent===name));
-  assert.equal(rowFor('默认'),undefined,'nested strategy is selectable on Home, never a node');
+  assert.equal(calls.length,before);
   assert.ok(!probes.has('默认')&&!probes.has('DIRECT')&&!probes.has('待分类'));
-  const fastRow=rowFor('东京');
+  groupRow().click();
   probes.get('东京')(json({delay:41}));
   await flush();
-  assert.equal(rowFor('东京'),fastRow,'finishing an individual probe does not rebuild the list');
-  assert.ok(fastRow.all().some(x=>x.textContent==='41 ms'));
-  assert.ok(ids.nodes.all().some(x=>x.textContent==='测试中…'));
-  assert.equal(probes.size,4,'a worker takes the next node while the other two are pending');
-  for (const resolve of probes.values()) resolve(json({delay:52}));
+  assert.ok(pickNode('东京').all().some(x=>x.textContent==='41 ms'));
+  assert.equal(groupRow(),oldRow);
+  assert.ok(ids.groups.all().filter(x=>x.textContent==='41 ms').length>=2);
+  ids.close.click();
+  assert.equal(probes.size,4);
+  for(const resolve of probes.values())resolve(json({delay:52}));
   await flush();
   assert.equal(ids.measure.disabled,false);
   assert.match(ids.toast.textContent,/已测 4 个节点，4 个返回延迟/);
-  assert.equal(calls.filter(x=>x[0]==='select').length,2,'latency probes never switch a node');
+  assert.equal(calls.filter(x=>x[0]==='select').length,1);
   const token='https://fixture.invalid/s?secret=NO-ECHO';
   ids['subscription-url'].value=token;
   ids['subscription-apply'].click();
@@ -465,12 +441,13 @@ async function ui() {
   await flush();
   assert.deepEqual(calls.filter(x=>x[0]==='apply'),[['apply',token+'\n']]);
   assert.ok(!ids.toast.textContent.includes('NO-ECHO'));
-  lists['[data-action]'].find(x=>x.dataset.action==='core').click();
+  lists['[data-tab]'].find(x=>x.dataset.tab==='manage').click();
   await flush();
-  assert.ok(ids['sheet-content'].children.some(x=>x.textContent.includes('Mihomo 1.19.17')));
-  assert.deepEqual(calls.filter(x=>x[0]==='core-version'),[['core-version','']]);
-  assert.ok(!calls.some(x=>x[0]==='core-check'),'simple version read does not check official releases');
-  ids['sheet-actions'].children.find(x=>x.textContent==='检查新版').click();
+  assert.equal(ids.memory.textContent,'40.0 MiB');
+  assert.equal(calls.filter(x=>x[0]==='core-version').length,1);
+  assert.equal(calls.filter(x=>x[0]==='core-check').length,0);
+  calls.length=0;
+  lists['[data-action]'].find(x=>x.dataset.action==='core').click();
   await flush();
   assert.deepEqual(calls.filter(x=>x[0]==='core-check'),[['core-check','']]);
   assert.ok(ids['sheet-content'].children.some(x=>x.textContent==='官方 Alpha 构建不同，未确认更新'));
@@ -482,7 +459,7 @@ async function ui() {
   await flush();
   assert.deepEqual(calls.filter(x=>x[0]==='rules'),[['rules','']]);
   assert.ok(ids['sheet-content'].all().some(x=>x.textContent==='国内站点'));
-  assert.match(ids['rules-time'].textContent,/4 个规则集，3 个可独立更新/);
+  assert.match(ids['rules-time'].textContent,/4 个规则集.*最近更新/);
   assert.ok(!calls.some(x=>x[0]==='update-rules'),'opening the status view does not update rules');
   ids.close.click();
   assert.ok(!calls.some(x=>x[0]==='update-rules'),'cancel does not update rules');
@@ -502,9 +479,22 @@ async function ui() {
   ids.reload.click();
   await flush();
   assert.equal(ids['actual-mode'].textContent,'分流');
-  lists['[data-mode]'].find(x=>x.dataset.mode==='global').click();
-  assert.ok(!calls.some(x=>x[0]==='set-mode'),'no write before confirmation');
+  lists['[data-tab]'].find(x=>x.dataset.tab==='overview').click();
+  const global=lists['[data-mode]'].find(x=>x.dataset.mode==='global');
+  groupRow().click();
   ids['sheet-actions'].children[1].click();
+  ids['sheet-actions'].children[1].click();
+  await flush();
+  assert.equal(pins['消息'],'东京');
+  assert.ok(global.disabled);
+  ids.reload.click();await flush();
+  groupRow().click();
+  assert.ok(pickNode('专线').disabled);
+  ids['sheet-actions'].children[1].click();
+  ids['sheet-actions'].children[1].click();
+  await flush();
+  assert.equal(pins['消息'],undefined);
+  global.click();
   await flush();
   assert.deepEqual(calls.slice(-1),[['set-mode','global\n']]);
   assert.equal(ids['actual-mode'].textContent,'全局');

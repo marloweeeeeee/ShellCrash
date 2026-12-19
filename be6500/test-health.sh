@@ -23,6 +23,7 @@ base=$tmp runtime=$tmp shared=$tmp profile_lock=$tmp/direct.lock
 echo 1 >"$tmp/crash_start_time"
 health_now() { echo "$clock"; }
 owned_direct() { return 0; }
+health_event() { :; }
 owns_core() { return 0; }
 read_release() { chosen=a; }
 active_digest() { echo a; }

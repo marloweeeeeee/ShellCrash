@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import permanent_build
 
-VERSION = "0.4.15-permanent-preview"
+VERSION = "0.5.0-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
 
@@ -131,6 +131,7 @@ def collect_panel_v2(permanent, source=None):
         ("style.css", "web/style.css"),
         ("app.js", "web/app.js"),
         ("profile", "web/cgi-bin/profile"),
+        ("dashboard.lua", "libs/dashboard.lua"),
         ("control.lua", "libs/panel-v2-control.lua"),
         ("core-check.lua", "libs/panel-v2-core-check.lua"),
     ):
@@ -143,14 +144,17 @@ def collect_panel_v2(permanent, source=None):
     files["libs/nodes.lua"] = (src / "nodes.lua").read_bytes()
     menu = "menus/6_core_config.sh"
     old = '        groups|select|measure) direct_nodes "$1" ;;'
-    new = ('        mode|set-mode|core-version|rules|update-rules) permanent_panel_control "$1" ;;\n'
+    new = ('''        overview) permanent_with_lock panel_overview ;;
+        info) lua "$CRASHDIR/libs/dashboard.lua" info - "$CRASHDIR" "$(pidof CrashCore)" ;;
+        pin|unpin) permanent_with_lock panel_pin "$1" ;;
+''' + '        mode|set-mode|core-version|rules|update-rules) permanent_panel_control "$1" ;;\n'
            '        core-check) permanent_core_check ;;\n' + old)
     body = permanent_build.replace(files[menu].decode(), old, new)
     # Controller reads never open profile data. Keep the lifecycle lock and
     # check the live bind, without walking all three slots on each page load.
     body = permanent_build.replace(body, '    permanent_slots bound "$CRASHDIR/configs/direct" || exit 1',
         '''    case "$1:${2:-}" in
-        permanent_panel_control_locked:mode|permanent_panel_control_locked:core-version|permanent_panel_control_locked:rules)
+        panel_overview:|permanent_panel_control_locked:mode|permanent_panel_control_locked:core-version|permanent_panel_control_locked:rules)
             [ "$CRASHDIR/configs/direct" -ef /data/userdisk/shellcrash-be6500/state/direct ] || exit 1 ;;
         *) permanent_slots bound "$CRASHDIR/configs/direct" || exit 1 ;;
     esac''')
@@ -181,7 +185,21 @@ def collect_panel_v2(permanent, source=None):
         exit 0
     fi
 ''' + marker)
-    files[menu] = (body + "\n" + (src / "control.sh").read_text()
+    body = permanent_build.replace(body, 'direct_ready && return 0',
+        'if direct_ready; then panel_restore_pins; return $?; else status=$?; fi')
+    body = permanent_build.replace(body, '        status=$?\n        now=$(direct_now)', '        now=$(direct_now)')
+    body = permanent_build.replace(body, '            pair=$(query_nodes select)', r'''            panel_pins || exit 1
+            if [ "$pin_file" != - ]; then
+                printf '%s\n' "$group" | panel_lua allow || exit 1
+            fi
+            pair=$(query_nodes select)''')
+    body += "\n" + (src / "dashboard.sh").read_text()
+    control = permanent_build.replace((src / "control.sh").read_text(), '            body=$(printf', '''            if [ "$desired" != rule ]; then
+                panel_pins || exit 1
+                [ "$pin_file" = - ] || panel_lua mode || exit 1
+            fi
+            body=$(printf''')
+    files[menu] = (body + "\n" + control
                    + "\n" + (src / "core-check.sh").read_text()).encode()
     tune_runtime(files, src)
     lean_runtime(files, src.parent)

@@ -1,53 +1,52 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="light"><title>LAOBAI HOME · 家庭网络</title>
+<meta name="color-scheme" content="light dark"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="家庭网络">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
+<title>LAOBAI HOME · 家庭网络</title>
 <meta name="shellcrash-panel-version" content="@PANEL_VERSION@">
 <link rel="stylesheet" href="style.css?v=@PANEL_VERSION@"></head><body>
 <svg aria-hidden="true" style="position:absolute;width:0;height:0" xmlns="http://www.w3.org/2000/svg"><defs>
-<symbol id="ico-home" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-7h6v7"/></symbol>
-<symbol id="ico-nodes" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.5 6h7M7 8l4 8m6-8-4 8"/></symbol>
-<symbol id="ico-manage" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle fill="white" cx="9" cy="6" r="2"/><circle fill="white" cx="15" cy="12" r="2"/><circle fill="white" cx="10" cy="18" r="2"/></symbol>
-<symbol id="ico-play" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></symbol>
-<symbol id="ico-bolt" viewBox="0 0 24 24"><path d="m13 3-8 10h6l-1 8 9-11h-6z"/></symbol>
-<symbol id="ico-chat" viewBox="0 0 24 24"><path d="M5 5h14v11H9l-4 3z"/><path d="M8 10h8m-8 3h5"/></symbol>
-<symbol id="ico-star" viewBox="0 0 24 24"><path d="M12 3v18m-9-9h18M6 6l12 12M6 18 18 6"/></symbol>
-<symbol id="ico-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+<symbol id="ico-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
 <symbol id="ico-chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
 </defs></svg>
 <main>
-<header><span class="logo"><svg class="i"><use href="#ico-home"/></svg></span><span class="brand">LAOBAI HOME</span><span class="meta">BE6500 Pro</span><button type="button" class="mini" id="reload">刷新</button></header>
 <div id="panel-error" role="status" hidden></div>
 <section id="overview">
-<div class="hero">
-<svg class="art" aria-hidden="true" viewBox="0 0 340 140" fill="none">
-<circle cx="249" cy="50" r="23" fill="#f6d495"/>
-<path d="M0 115L74 79 113 89 203 43 268 78 340 55V140H0" fill="#467769"/>
-<path d="M0 119L115 90 164 98 222 82 287 49 340 75V140H0" fill="#64907a"/>
-<path d="M0 135L93 101 180 111 236 92 280 97 340 68V140H0" fill="#96af8b"/>
-<path d="M0 138L95 107 211 130 340 85V140H0" fill="#21544b"/>
-<path d="M174 29l5 2 4-4m5-7 4 2 3-3" stroke="#faf0d2" stroke-linecap="round"/>
-</svg>
-<div class="intro"><h1>家庭网络</h1><span id="run-state">读取状态中</span></div>
-<div class="hero-top"><span class="eyebrow">运行模式</span><span id="actual-mode">读取中</span></div>
-<div class="modes" aria-label="网络模式"><button type="button" data-mode="direct" disabled>直连</button><button type="button" data-mode="rule" disabled>分流</button><button type="button" data-mode="global" disabled>全局</button></div><p class="subline" id="mode-hint"></p></div>
-<div class="section-head"><h2>策略组</h2><small id="group-count">点一行即可换节点</small></div><ul class="list" id="groups"></ul>
-
+<header><span class="brand">LAOBAI HOME</span><button id="reload" aria-label="刷新" type="button"><svg class="i" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></svg></button><button data-tab="manage" type="button">设置</button></header>
+<h1>家庭网络</h1>
+<div class="intro"><span id="run-state">读取状态中</span><span id="uptime"></span></div>
+<span id="actual-mode" class="sr"></span>
+<div class="modes" aria-label="网络模式"><button type="button" data-mode="direct" disabled>直连</button><button type="button" data-mode="rule" disabled>分流</button><button type="button" data-mode="global" disabled>全局</button></div>
+<p class="hint" id="mode-hint"></p>
+<div class="section-head"><h2>策略组</h2><button id="measure" type="button" disabled>测延迟</button></div>
+<ul class="list" id="groups"></ul>
+<p class="hint" id="measured-at"></p>
 </section>
-<section id="pool" hidden><h1 class="title">节点</h1><p class="lede"><span id="node-count"></span></p>
-<div class="section-head"><h2>选择节点</h2><button class="button" id="measure" type="button">测延迟</button></div><ul class="list" id="nodes"></ul><p class="hint">点选节点，可同时分配给多个策略组。</p></section>
-<section id="manage" hidden><h1 class="title">管理</h1><p class="lede">BE6500 Pro · Mihomo</p>
-<div class="section-head"><h2>配置</h2><small></small></div><ul class="list">
-<li><button type="button" class="row" data-action="sync"><span><strong>同步配置</strong><span class="detail" id="sync-time">暂无同步记录</span></span><span class="value">同步</span></button></li>
-<li><button type="button" class="row" data-action="rollback"><span><strong>恢复上一版</strong><span class="detail">回退到上次可用配置</span></span></button></li>
-<li><button type="button" class="row" data-action="status"><span><strong>运行与回退记录</strong><span class="detail">版本与最近一次回退原因</span></span></button></li></ul>
-<div class="section-head"><h2>维护</h2><small></small></div><ul class="list">
-<li><button type="button" class="row" data-action="rules"><span><strong>更新规则集</strong><span class="detail" id="rules-time">查看状态与手动更新</span></span></button></li>
-<li><button type="button" class="row" data-action="core"><span><strong>Mihomo 内核</strong><span class="detail" id="core-note">查看版本与检查更新</span></span><span class="value">查看</span></button></li></ul>
-<details class="advance"><summary>高级设置</summary><p>服务器内容变化，直接用上面的「同步配置」。只有来源变了才替换地址；当前链接不会显示。</p><div class="advanced-input"><label for="subscription-url">新的 HTTPS 配置地址</label><input class="search" id="subscription-url" type="password" inputmode="url" autocomplete="off" spellcheck="false"><button class="button" type="button" id="subscription-apply" disabled>替换配置地址</button></div></details>
+<section id="manage" hidden>
+<header><button data-tab="overview" type="button">‹ 家庭网络</button></header>
+<h1>设置</h1>
+<h2>配置与规则</h2>
+<ul class="list">
+<li><button type="button" class="row" data-action="sync"><span><strong>同步配置</strong><span class="detail" id="sync-time"></span></span><span class="link">同步</span></button></li>
+<li><button type="button" class="row" data-action="rollback">恢复上一版配置</button></li>
+<li><button type="button" class="row" data-action="rules"><span><strong>规则集</strong><span class="detail" id="rules-time">读取中</span></span><span class="link">查看</span></button></li>
+</ul>
+<h2>运行信息</h2>
+<ul class="list">
+<li class="row">程序版本<span class="value" id="version"></span></li>
+<li class="row">Mihomo<span class="value" id="core-note"></span></li>
+<li class="row">运行时长<span class="value" id="duration"></span></li>
+<li class="row">内核内存<span class="value" id="memory"></span></li>
+<li class="row">最近自愈<span class="value" id="health"></span></li>
+</ul>
+<details class="advance"><summary>高级设置</summary>
+<button type="button" data-action="core">检查内核更新</button>
+<div class="advanced-input"><label for="subscription-url">新配置地址</label><input class="search" id="subscription-url" type="password" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://"><button class="button" type="button" id="subscription-apply" disabled>替换配置地址</button></div></details>
 </section>
 </main>
-<nav aria-label="面板导航"><button type="button" data-tab="overview"><svg class="i"><use href="#ico-home"/></svg>首页</button><button type="button" data-tab="pool"><svg class="i"><use href="#ico-nodes"/></svg>节点</button><button type="button" data-tab="manage"><svg class="i"><use href="#ico-manage"/></svg>管理</button></nav>
 <dialog id="dialog" aria-labelledby="sheet-title"><div class="sheet"><div class="sheet-head"><h2 id="sheet-title"></h2><button type="button" class="close" id="close" aria-label="关闭">×</button></div><p class="lede" id="sheet-note"></p><div id="sheet-content"></div><div class="actions" id="sheet-actions"></div></div></dialog>
 <div id="toast" class="toast" role="status" hidden></div>
 <script src="app.js?v=@PANEL_VERSION@" defer></script>

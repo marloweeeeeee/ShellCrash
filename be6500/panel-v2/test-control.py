@@ -239,6 +239,9 @@ class CGI(unittest.TestCase):
         (root/"menu.sh").write_text("""#!/bin/sh
 [ "$1" = profile ] || exit 2
 case "$2" in
+    pin|unpin) printf '{"result":"%s"}' "$2" ;;
+    overview) echo '{"status":{"running":true},"groups":[],"pins":{},"delays":{}}' ;;
+    info) echo '{"rss":41000}' ;;
     set-mode) IFS= read -r m || exit 2; printf '{"mode":"%s"}\\n' "$m" ;;
     mode) echo '{"mode":"rule"}' ;;
     core-version) echo '{"version":"v1.19.17"}' ;;
@@ -258,6 +261,17 @@ esac
                           env=dict(self.env, QUERY_STRING=command, CONTENT_LENGTH=str(len(body.encode())), **env))
         headers, value=rr.stdout.split(b"\r\n\r\n",1)
         return int(headers.split(b" ",2)[1]),json.loads(value)
+
+    def test_dashboard_contract(self):
+        self.assertEqual(self.call("info"),(200,{"rss":41000}))
+        self.assertTrue(self.call("overview")[1]["status"]["running"])
+        for op in ("pin","unpin"):
+            data="AI 专线\nLA 1\n"
+            self.assertEqual(self.call(op,data),(200,{"result":op}))
+            self.assertEqual(self.call(op,data+"extra")[0],400)
+            self.assertEqual(self.call(op,data,HTTP_ORIGIN="https://foreign.invalid")[0],403)
+            self.assertEqual(self.call(op,data,REQUEST_METHOD="GET")[0],403)
+        self.assertEqual(self.call("overview","x")[0],400)
 
     def test_post_contract_and_legacy_response(self):
         self.assertEqual(self.call("mode"),(200,{"mode":"rule"}))

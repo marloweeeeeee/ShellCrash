@@ -16,7 +16,12 @@ if op == "delay" then
 end
 if op == "snapshot" or op == "changes" then
     local current = json.decode(io.read("*a")).proxies
-    local saved = {}
+    local saved,pinned = {},{}
+    if op=="changes" and arg[3] and arg[3]~="-" then
+        local f=assert(io.open(arg[3],"rb"))
+        pinned=json.decode(f:read(16385))
+        f:close()
+    end
     if op == "changes" then
         local file = assert(io.open(arg[2], "rb"))
         saved = json.decode(file:read("*a"))
@@ -32,7 +37,7 @@ if op == "snapshot" or op == "changes" then
                     if member == wanted then
                         if op == "snapshot" then
                             entries[#entries+1] = json.encode(name)..":"..json.encode(wanted)
-                        elseif p.now ~= wanted then
+                        elseif not pinned[name] and p.now ~= wanted then
                             entries[#entries+1] = escape(name).." "..json.encode({name=wanted})
                         end
                         break
@@ -85,6 +90,7 @@ end
 local groups = {selector=true, urltest=true, fallback=true, loadbalance=true, relay=true}
 local actions = {direct=true, reject=true, rejectdrop=true, compatible=true, pass=true, dns=true}
 local function kind(name)
+    if owners[name]==false then return "unknown" end
     local p = proxies[name] or members[name]
     if type(p) ~= "table" then return "unknown" end
     local t = type(p.type) == "string" and p.type:lower() or ""

@@ -241,10 +241,10 @@ purge_slot_inventory() {
 purge_metadata() {
     # Only these exact names are owned by the selection and lifecycle
     # modules. Leave snapshots, caller input and unrelated entries alone.
-    for item in "$state/groups.v1" "$state/.groups.v1.next" "$state/interrupted" \
+    for item in "$state/pins.v1" "$state/pins.v1.new" "$state/groups.v1" "$state/.groups.v1.next" "$state/interrupted" \
         "$state"/.interrupt.[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]; do
         [ -e "$item" ] || [ -L "$item" ] || continue
-        case "${item##*/}" in groups.v1|.groups.v1.next) max=16384 ;; *) max=8 ;; esac
+        case "${item##*/}" in pins.v1|pins.v1.new|groups.v1|.groups.v1.next) max=16384 ;; *) max=8 ;; esac
         file_size "$item" "$max" 0 >/dev/null || deny unsafe_state_metadata_purge_path
         if [ "$1" = delete ]; then rm -f "$item" || deny partial_purge_retry; fi
     done

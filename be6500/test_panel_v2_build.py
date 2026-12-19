@@ -29,7 +29,7 @@ class PanelV2Build(unittest.TestCase):
                                  "82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701")
                 with tarfile.open(old, "r:gz") as a, tarfile.open(new, "r:gz") as b:
                     self.assertEqual(set(b.getnames()) - set(a.getnames()),
-                                     {"libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh", "libs/managed-launch.sh"})
+                                     {"libs/dashboard.lua", "libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh", "libs/managed-launch.sh"})
                     retired = {n for n in a.getnames() if n.startswith(("menus/", "lang/")) and
                                n not in {"menus/6_core_config.sh", "menus/task_cmd.sh", "lang/chs/task_cmd.lang"}}
                     self.assertEqual(set(a.getnames()) - set(b.getnames()), retired | {

@@ -108,6 +108,13 @@ class Selector(unittest.TestCase):
         self.assertNotIn("PUT /proxies/missing",calls)
         self.assertNotIn("PUT /proxies/keep",calls)
 
+    def test_restore_prefers_pinned_choice_after_downgrade(self):
+        self.set_state("SC1\n"+GROUP+"\tfallback\n")
+        (self.state/"pins.v1").write_text(json.dumps({GROUP:NODE}))
+        self.setup_proxies(**{GROUP:{"type":"Selector","all":[NODE,"fallback"],"now":NODE}})
+        self.assertIn("confirmed=1",self.selection("restore"))
+        self.assertNotIn("PUT ",(self.fixture/"calls").read_text())
+
     def test_record_keeps_others_and_failed_verification_keeps_bytes(self):
         self.set_state("SC1\nother\tanother\n")
         self.setup_proxies(**{GROUP:{"type":"Selector","all":[NODE,"fallback"],"now":NODE}})
