@@ -185,7 +185,7 @@ class El {
   all() { return [this,...this.children.flatMap(x=>x.all())]; }
 }
 function fakePage() {
-  const allIds=['overview','manage','groups','health','memory','uptime','actual-mode',
+  const allIds=['overview','manage','groups','health','version','memory','uptime','actual-mode',
     'mode-hint','sync-time','dialog','sheet-title','sheet-note','sheet-content','sheet-actions','close','toast',
     'run-state','reload','rules-time','group-count','node-count','panel-error','subscription-url','subscription-apply'];
   const ids=Object.fromEntries(allIds.map(id=>[id,new El()]));
@@ -460,6 +460,11 @@ async function ui() {
   lists['[data-tab]'].find(x=>x.dataset.tab==='manage').click();
   await flush();
   assert.equal(ids.memory.textContent,'40.0 MiB');
+  if (process.env.PANEL_TEST_APP) {
+    const version = require('fs').readFileSync(require('path').join(__dirname, '..', 'VERSION'), 'utf8').trim();
+    assert.equal(ids.version.textContent, 'v' + version);
+    assert.equal(PANEL_VERSION, version + '-permanent-preview');
+  }
   assert.equal(calls.filter(x=>x[0]==='core-version').length,1);
   assert.equal(calls.filter(x=>x[0]==='core-check').length,0);
   calls.length=0;

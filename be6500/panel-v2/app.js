@@ -791,7 +791,8 @@
       });
     };
     async function loadInfo() {
-      set('version', [PANEL_VERSION, meta.getAttribute('data-revision')].filter(Boolean).join(' · '));
+      set('version', 'v' + PANEL_VERSION.replace(/-permanent-preview$/, ''));
+      if ($('version')) $('version').title = meta.getAttribute('data-revision') || '';
       set('duration',duration());
       await api('core-version').then(v=>set('core-note',v)).catch(()=>set('core-note','暂不可用'));
       readRules().catch(()=>set('rules-time','暂不可用'));

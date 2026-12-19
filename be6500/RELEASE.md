@@ -1,6 +1,6 @@
 # BE6500 托管版发布
 
-在 laobai 上提交修复即可生成短期测试包。普通提交不改 VERSION，设置页用提交短码区分构建。发布时同步填写 VERSION 和 CHANGELOG.md。运行包保留 permanent-preview 后缀以兼容现有管理器。样式、脚本、图标的 URL 使用各自的内容摘要。HTML 使用提交时间和历史版本时间下限。同秒构建、降级或 iOS 主屏幕图标缓存仍可能需要强制刷新或重新添加。
+在 laobai 上提交修复即可生成短期测试包。普通提交不改 VERSION，设置页只显示简短版本号，可通过 HTML 中的 data-revision 核对提交短码。发布时同步填写 VERSION 和 CHANGELOG.md。运行包保留 permanent-preview 后缀以兼容现有管理器。样式、脚本、图标的 URL 使用各自的内容摘要。HTML 使用提交时间和历史版本时间下限。同秒构建、降级或 iOS 主屏幕图标缓存仍可能需要强制刷新或重新添加。
 
 在干净的 Linux Git 检出中运行 `sh be6500/ci.sh`。需要 Python 3.10+、Node 20+、Lua 5.1 和 cjson、非 standalone 版 BusyBox、可用的用户与挂载命名空间。输出目录 dist/release 必须为空。单独打包用 `python3 -B be6500/release.py dist/release`。用相同提交和工具链复核摘要。归档检查覆盖已知敏感文件与部分链接格式，仍须人工审查。
 
