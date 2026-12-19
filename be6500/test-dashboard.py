@@ -18,12 +18,13 @@ class Dashboard(unittest.TestCase):
         self.root = root = Path(work.name)
         files = panel_v2_build.collect_panel_v2(permanent_build.collect_permanent(build.collect()))
         (root/'libs').mkdir()
-        for name in ['nodes.lua', 'dashboard.lua', 'panel-v2-control.lua', 'web_restore.sh', 'web_save.sh']:
+        for name in ['local.lua','nodes.lua', 'dashboard.lua', 'panel-v2-control.lua', 'web_restore.sh', 'web_save.sh']:
             (root/'libs'/name).write_bytes(files['libs/'+name])
         body = files['menus/6_core_config.sh'].decode()
         for a,b in [('/data/other_vol/ShellCrash', str(root)),
                     ('/data/userdisk/shellcrash-be6500/state', str(root/'state')),
                     ('/tmp/ShellCrash', str(root/'tmp')), ('/tmp/sc-trial.lock', str(root/'life')),
+                    ('0:700', str(os.getuid())+':700'),
                     ('0:600:1', str(os.getuid())+':600:1')]:
             body=body.replace(a,b)
         (root/'menu').write_text(body)
@@ -35,6 +36,11 @@ class Dashboard(unittest.TestCase):
         (root/'configs/direct').symlink_to(root/'state/direct')
         (root/'state/direct/a/config.yaml').write_text('fixture')
         (root/'state/direct/active').write_text('a\n\n10\n')
+        (root/'state/profiles').mkdir(mode=0o700)
+        for name,data in [('active','a\n'),('a.yaml','fixture'),('a.url','https://example.org/sub\n')]:
+            dest=root/'state/profiles'/name
+            dest.write_text(data)
+            dest.chmod(0o600)
         (root/'run').write_text(r'''
 CRASHDIR=$PWD TMPDIR=$PWD/tmp db_port=9999 secret=stub
 . ./menu
@@ -48,6 +54,11 @@ curl() {
     case "$u" in
         */configs) echo '{"mode":"rule"}' ;;
         *:9999/proxies) cat inventory ;;
+        */providers/proxies/fleet)
+            case " $* " in
+                *' PUT '*) echo put >>puts; [ ! -f timeout ] || exit 28; echo 204 ;;
+                *) echo '{"name":"fleet","updatedAt":"2026-12-20T06:15:00+08:00","url":"PRIVATE","proxies":[{"name":"LA 1"},{"name":"Tokyo"}]}' ;;
+            esac ;;
         */providers/proxies) echo '{"providers":{}}' ;;
         */proxies/AI) echo "$*" >>writes; cp desired inventory ;;
         */delay\?*) echo '{"delay":42}' ;;
@@ -101,6 +112,27 @@ esac
         self.call('boot')
         self.assertEqual(self.call('overview')['pins'],{})
 
+    def test_feed(self):
+        expected={'count':2,'updatedAt':'2026-12-20T06:15:00+08:00'}
+        self.assertEqual(self.call('subscription'),expected)
+        self.call('pin','AI\nLA 1\n')
+        self.call('measure','AI\nLA 1\n')
+        self.assertEqual(self.call('update-subscription'),expected)
+        self.assertEqual(self.call('overview')['delays'],{})
+        self.assertEqual(self.call('overview')['pins'],{'AI':'LA 1'})
+        (self.root/'life').mkdir()
+        self.call('update-subscription',ok=False)
+        (self.root/'life').rmdir()
+        (self.root/'timeout').touch()
+        self.call('update-subscription',ok=False)
+        self.assertEqual((self.root/'puts').read_text(),'put\nput\n')
+        (self.root/'timeout').unlink()
+        self.inv('Tokyo',['Tokyo'])
+        self.call('update-subscription',ok=False)
+        self.assertEqual(self.call('overview')['pins'],{'AI':'LA 1'})
+        for retired in ['refresh','apply','rollback']:
+            self.call(retired,ok=False)
+
     def test_shared_cache_reads(self):
         # Exercise actual packaged Lua with five groups sharing seven cold nodes.
         script = self.root/'libs/dashboard.lua'
@@ -127,7 +159,7 @@ end
         view=self.call('overview')
         self.assertEqual(view['delays']['LA 1']['delay'],42)
         self.assertEqual(view['status']['mode'],'rule')
-        (self.root/'state/direct/active').write_text('a\n\n20\n')
+        os.utime(self.root/'state/profiles/a.yaml',(20,20))
         self.assertEqual(self.call('overview')['delays'],{})
         (self.root/'bad').touch()
         self.call('pin','AI\nLA 1\n',False)

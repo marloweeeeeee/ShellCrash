@@ -177,12 +177,20 @@ ln -s "$work/orig-a" "$state/.interrupt.Zxxxx2"
 expect 1 reason=unsafe_state_metadata_purge_path purge
 [ -e "$direct/a/config.yaml" ] && [ -e "$state/groups.v1" ]
 rm "$state/.interrupt.Zxxxx2"
+mkdir "$state/profiles"
+echo a >"$state/profiles/active"
+echo fixture >"$state/profiles/a.yaml"
+echo fixture >"$state/profiles/a.url"
+ln -s "$work/orig-a" "$state/profiles/b.url"
+expect 1 reason=unsafe_profile_member purge
+[ -e "$direct/a/config.yaml" ]
+rm "$state/profiles/b.url"
 # An interrupted prior purge/failing boot need not have a valid active index.
 rm "$direct/active"
 : >"$direct/index.ABCDEF"
 : >"$direct/b/url.new"
 expect 0 persistent_slots=purged purge
-[ ! -e "$direct" ] && [ ! -e "$state/interrupted" ] && [ ! -e "$state/groups.v1" ] &&
+[ ! -e "$state/profiles" ] && [ ! -e "$direct" ] && [ ! -e "$state/interrupted" ] && [ ! -e "$state/groups.v1" ] &&
     [ ! -e "$state/.groups.v1.next" ] && [ ! -e "$state/.interrupt.Ab42X9" ]
 grep -Fx retained "$state/snapshot/keep"
 grep -Fx retained "$state/unrelated"

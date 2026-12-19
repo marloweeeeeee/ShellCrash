@@ -25,7 +25,7 @@ async function transport() {
   const replies = {
     status, groups:{groups}, select:{result:'selected_not_saved'}, measure:{delay:41},
     mode:{mode:'rule'}, 'set-mode':{mode:'global'}, 'core-version':{version:'Mihomo 1.19.17'},
-    apply:{result:'applied'}, refresh:{result:'unchanged'}, rules:{rules:ruleList},
+    'set-subscription':{result:'applied'}, 'upload-config':{result:'unchanged'}, rules:{rules:ruleList},
     'update-rules':updatedRules, 'core-check':alpha
   };
   const calls = [];
@@ -42,16 +42,16 @@ async function transport() {
   assert.equal(await api('set-mode','global'),'global');
   assert.equal(await api('core-version'),'Mihomo 1.19.17');
   const token='https://fixture.invalid/s?key=NO-ECHO';
-  assert.equal(await api('apply',token),'applied');
-  assert.equal(await api('refresh'),'unchanged');
+  assert.equal(await api('set-subscription',token),'applied');
+  assert.equal(await api('upload-config','yaml'),'unchanged');
   assert.deepEqual(await api('rules'),ruleList);
   assert.deepEqual(await api('update-rules'),updatedRules);
   assert.deepEqual(await api('core-check'),alpha);
-  await assert.rejects(api('rollback'),{code:'restore'});
+  await assert.rejects(api('rollback'),{code:'invalid'});
   assert.deepEqual(calls.map(([url,o]) => [url,o.body]),[
     ['status',''], ['groups',''], ['select','视频\n东京 \n'], ['measure','消息\n东京\n'],
-    ['mode',''], ['set-mode','global\n'], ['core-version',''], ['apply',token+'\n'], ['refresh',''],
-    ['rules',''], ['update-rules',''], ['core-check',''], ['rollback','']
+    ['mode',''], ['set-mode','global\n'], ['core-version',''], ['set-subscription',token+'\n'], ['upload-config','yaml'],
+    ['rules',''], ['update-rules',''], ['core-check','']
   ].map(([op,b])=>['/cgi-bin/profile?'+op,b]));
   for (const [,o] of calls) {
     assert.equal(o.method,'POST');
@@ -68,7 +68,7 @@ async function transport() {
     assert.ok(!validUrl(invalid),invalid);
   const n = calls.length;
   await assert.rejects(api('refresh-provider'),{code:'invalid'});
-  await assert.rejects(api('apply','http://fixture.invalid'),{code:'invalid'});
+  await assert.rejects(api('set-subscription','http://fixture.invalid'),{code:'invalid'});
   await assert.rejects(api('set-mode','rule\ndirect'),{code:'invalid'});
   await assert.rejects(api('select',{group:'x\ny',node:'n'}),{code:'invalid'});
   await assert.rejects(api('select',{group:'x',node:'界'.repeat(342)}),{code:'invalid'});
@@ -87,7 +87,7 @@ async function transport() {
   const unread = {current:'',channel:'unknown',official:null,status:'unavailable'};
   assert.deepEqual(await createApi(async()=>json(unread))('core-check'), unread);
   await assert.rejects(createApi(async()=>({ok:false,status:403,json:async()=>{throw Error();}}))('status'),{code:'forbidden'});
-  await assert.rejects(createApi(async()=>json({error:'PRIVATE-RAW-RESPONSE'},500))('apply',token),
+  await assert.rejects(createApi(async()=>json({error:'PRIVATE-RAW-RESPONSE'},500))('set-subscription',token),
     e=>e.code==='failed' && !e.message.includes('PRIVATE'));
   await assert.rejects(createApi((_u,o)=>new Promise((_,reject)=>
     o.signal.addEventListener('abort',()=>reject(Error('aborted')))),{deadline:()=>2})('status'),{code:'timeout'});
@@ -186,13 +186,13 @@ class El {
 }
 function fakePage() {
   const allIds=['overview','manage','groups','health','version','memory','uptime','actual-mode',
-    'mode-hint','sync-time','dialog','sheet-title','sheet-note','sheet-content','sheet-actions','close','toast',
+    'mode-hint','fleet-time','sync-time','dialog','sheet-title','sheet-note','sheet-content','sheet-actions','close','toast',
     'run-state','reload','rules-time','group-count','node-count','panel-error','subscription-url','subscription-apply'];
   const ids=Object.fromEntries(allIds.map(id=>[id,new El()]));
   const lists={};
   for (const [kind,keys] of Object.entries({
     mode:['direct','rule','global'], tab:['overview','manage'],
-    action:['svc-start','svc-stop','svc-restart','rules','sync','rollback','core','status']
+    action:['svc-start','svc-stop','svc-restart','rules','update-subscription','update-rules','config','core','status']
   })) lists['[data-'+kind+']']=keys.map(v=>{ const e=new El('button');e.dataset[kind]=v;return e; });
   const doc = {
     addEventListener(){}, body: new El('body'), documentElement: new El('html'), meta: new El('meta'),
@@ -283,6 +283,8 @@ async function wideBoot() {
     const op=url.split('?')[1];
     calls.push(op);
     if(op==='overview')return json({status,groups,pins:{},delays:{}});
+    if(op==='subscription'||op==='update-subscription')return json({count:op==='subscription'?7:8,updatedAt:''});
+    if(op==='config-info')return json({bytes:12000,applied:1720000000});
     if(op==='rules')return json({rules:ruleList});
     if(op==='core-version')return json({version:'Alpha-test'});
     if(op==='info')return json({rss:40960});
@@ -293,7 +295,7 @@ async function wideBoot() {
   await flush();
   assert.ok(!ids.overview.hidden && !ids.manage.hidden);
   assert.equal(ids.memory.textContent,'40.0 MiB');
-  assert.deepEqual(calls.sort(),['core-version','info','overview','rules']);
+  assert.deepEqual(calls.sort(),['config-info','core-version','info','overview','rules','subscription']);
 }
 
 async function ui() {
@@ -325,9 +327,11 @@ async function ui() {
     }
     if(op==='core-version')return json({version:'Mihomo 1.19.17'});
     if(op==='core-check')return json(alpha);
+    if(op==='subscription'||op==='update-subscription')return json({count:op==='subscription'?7:8,updatedAt:''});
+    if(op==='config-info')return json({bytes:12000,applied:1720000000});
     if(op==='rules')return json({rules:ruleList});
     if(op==='update-rules')return json(updatedRules);
-    if(op==='apply')return json({result:'applied'});
+    if(op==='set-subscription')return json({result:'applied'});
     if(op==='measure') {
       const [,node]=opts.body.split('\n');
       return new Promise(resolve=>probes.set(node,resolve));
@@ -469,17 +473,21 @@ async function ui() {
   assert.equal(ids['subscription-url'].value,'');
   assert.ok(!Object.values(ids).flatMap(x=>x.all()).some(x=>x.textContent.includes('NO-ECHO')));
   ids.close.click();
-  assert.ok(!calls.some(x=>x[0]==='apply'));
+  assert.ok(!calls.some(x=>x[0]==='set-subscription'));
   assert.equal(ids['sheet-actions'].children.length,0);
   ids['subscription-url'].value=token;
   ids['subscription-apply'].click();
   ids['sheet-actions'].children[1].click();
   await flush();
-  assert.deepEqual(calls.filter(x=>x[0]==='apply'),[['apply',token+'\n']]);
+  assert.deepEqual(calls.filter(x=>x[0]==='set-subscription'),[['set-subscription',token+'\n']]);
   assert.ok(!ids.toast.textContent.includes('NO-ECHO'));
   lists['[data-tab]'].find(x=>x.dataset.tab==='manage').click();
   await flush();
   assert.equal(ids.memory.textContent,'40.0 MiB');
+  const updater=lists['[data-action]'].find(b=>b.dataset.action==='update-subscription');
+  updater.click();updater.click();await flush();
+  assert.equal(calls.filter(x=>x[0]==='update-subscription').length,1);
+  assert.match(ids['fleet-time'].textContent,/8 个节点/);
   if (process.env.PANEL_TEST_APP) {
     const version = require('fs').readFileSync(require('path').join(__dirname, '..', 'VERSION'), 'utf8').trim();
     assert.equal(ids.version.textContent, 'v' + version);
@@ -549,7 +557,7 @@ async function ui() {
   assert.ok(!calls.some(x=>x[0]==='service'));
   ids['sheet-actions'].children[1].click();await flush();
   assert.equal(running,false);
-  assert.ok(action('sync').disabled && action('svc-restart').disabled && action('svc-stop').disabled);
+  assert.ok(action('update-subscription').disabled && action('svc-restart').disabled && action('svc-stop').disabled);
   assert.equal(action('svc-start').disabled,false);
   action('svc-start').click();await flush();
   assert.equal(running,true);
@@ -560,7 +568,7 @@ async function ui() {
   calls.length=0;
   wide.matches=true; wide.change(); await flush();
   assert.ok(!ids.overview.hidden && !ids.manage.hidden);
-  assert.deepEqual(calls.map(x=>x[0]).sort(),['core-version','info','rules']);
+  assert.deepEqual(calls.map(x=>x[0]).sort(),['config-info','core-version','info','rules','subscription']);
   ids['subscription-url'].value=token;
   wide.matches=false; wide.change();
   assert.ok(!ids.overview.hidden && ids.manage.hidden);

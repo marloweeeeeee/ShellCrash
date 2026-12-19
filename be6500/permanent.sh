@@ -109,7 +109,8 @@ acquire_profile() {
 release_locks() {
     if [ "$profile_ours" = yes ] && [ ! -L "$profile_lock" ] &&
        [ "$(inode "$profile_lock")" = "$profile_inode" ]; then
-        rm -f "$profile_lock/owner"
+        rm -f "$profile_lock/owner" "$profile_lock/pending" "$profile_lock/yaml" \
+            "$profile_lock/url" "$profile_lock/rendered" "$profile_lock/provider"
         rmdir "$profile_lock" 2>/dev/null || :
     fi
     if [ ! -L "$lifecycle_lock" ] && [ "$(inode "$lifecycle_lock")" = "$life_inode" ]; then
@@ -147,6 +148,10 @@ with_env() (
                     if($1~/^udp/) u[a]=1}
                 END {exit !(t[d]&&u[d]&&t[p])}
             ' ;;
+        profile_init|profile_prepare|profile_commit|profile_verify)
+            regular "$live/menus/6_core_config.sh" || exit 1
+            . "$live/menus/6_core_config.sh" || exit 1
+            "$@" ;;
         managed_start|managed_ready)
             regular "$live/menus/6_core_config.sh" || exit 1
             . "$live/menus/6_core_config.sh" || exit 1
@@ -242,8 +247,10 @@ archive_check() (
     # Some router BusyBox builds omit od. Compare the exact two bytes.
     abi_tmp=$(mktemp /tmp/sc-perm-abi.XXXXXX) || exit 1
     trap 'rm -f "$abi_tmp"' EXIT
+    abi=1
+    if printf '%s\n' "$names" | grep -qx 'libs/local[.]lua'; then abi=2; fi
     tar -xOzf "$f" be6500-permanent.abi >"$abi_tmp" &&
-        printf '1\n' | cmp -s - "$abi_tmp" || exit 1
+        printf '%s\n' "$abi" | cmp -s - "$abi_tmp" || exit 1
     tar -xOzf "$f" be6500.version | awk '
         NR==1 {ok=$0 ~ /^[0-9]+\.[0-9]+\.[0-9]+-permanent-preview$/}
         END {exit !(NR==1&&ok)}
@@ -389,6 +396,8 @@ start_candidate() {
     file=$(archive_file "$digest") || return 1
     no_mount "$live" && no_mount "$live/configs/direct" && no_foreign_below_live &&
         archive_check "$file" "$digest" && storage check && discard_inactive || return 1
+    # A failed first migration must not leak a candidate into an ABI 1 retry.
+    if [ "$profile_ours" = yes ]; then rm -f "$profile_lock/pending" || return 1; fi
     prepare "$file" >/dev/null || return 1
     prepared_inode=$(inode "$base") || return 1
     if ! printf '%s\n' "$digest" >"$base/.permanent-owner-v1"; then
@@ -408,9 +417,18 @@ start_candidate() {
     core_stopped && mount -o bind "$trial" "$live" && owned_app &&
         mount -o bind "$direct" "$live/configs/direct" && owned_direct &&
         storage bound "$live/configs/direct" && core_stopped || return 1
+    if [ -e "$live/libs/local.lua" ]; then
+        regular "$live/libs/local.lua" && with_env profile_init >/dev/null 2>&1 || return 1
+    fi
     with_env managed_start >/dev/null 2>&1 && owns_core "$shared/CrashCore.raw" || return 1
     if ! apply_tv_bypass; then fail managed_tv_bypass_failed; return 1; fi
     with_env restore >/dev/null 2>&1 || :
+    if [ -e "$live/libs/local.lua" ]; then
+        with_env profile_verify >/dev/null 2>&1 || return 1
+        if [ -f "$profile_lock/pending" ]; then
+            with_env profile_commit >/dev/null 2>&1 && rm -f "$profile_lock/pending" || return 1
+        fi
+    fi
     if ! panel_start; then printf 'panel=unavailable_routing_healthy\n' >&2; fi
     return 0
 }
@@ -685,12 +703,56 @@ health_tick() {
     fi
 }
 
+# Caller owns both locks. Reuse the normal readiness gate, TV exception and
+# stock fallback. The old active index stays authoritative until commit.
+profile_launch() {
+    core_stopped && with_env managed_start >/dev/null 2>&1 &&
+        owns_core "$shared/CrashCore.raw" && apply_tv_bypass &&
+        [ "$(with_env health_probe)" = ok ] || return 1
+    with_env restore >/dev/null 2>&1 || :
+    with_env profile_verify >/dev/null 2>&1
+}
+managed_profile() {
+    owned_direct && read_release && [ "$(active_digest)" = "$chosen" ] &&
+        regular "$live/libs/local.lua" && regular "$live/start.sh" &&
+        storage bound "$live/configs/direct" || return 22
+    [ ! -e "$base/.service-stopped" ] && [ ! -e "$base/.health-stop" ] &&
+        owns_core "$shared/CrashCore.raw" || return 26
+    [ ! -e "$profile_lock" ] && acquire_profile || return 75
+    with_env profile_prepare "$1" "$2" >/dev/null 2>&1 || return $?
+    with_env capture >/dev/null 2>&1 || return 23
+    write_marker pending || return 22
+    transition_pending=yes
+    if owns_core "$shared/CrashCore.raw" && stop_live && profile_launch &&
+        with_env profile_commit >/dev/null 2>&1; then
+        transition_pending=no
+        clear_marker || return 23
+        return 0
+    fi
+    if rm -f "$profile_lock/pending" &&
+       { core_stopped || { owns_core "$shared/CrashCore.raw" && stop_live; }; } &&
+       profile_launch; then
+        transition_pending=no
+        clear_marker || :
+        return 28
+    fi
+    if return_stock_if_needed; then
+        transition_pending=no
+        clear_marker || :
+    fi
+    return 29
+}
+
 run() {
     action=${1:-}
     case "$action" in
         service)
             [ "$#" = 2 ] || return 2
             case "$2" in start|stop|restart) ;; *) return 2 ;; esac ;;
+        upload-config|set-subscription)
+            [ "$#" = 2 ] || return 2
+            case "$2" in ''|*[!0-9]*|0*) return 2 ;; esac
+            [ "${#2}" -le 6 ] && [ "$2" -le 262144 ] || return 2 ;;
         provision|activate|upgrade|discard) [ "$#" = 2 ] || { usage; return 2; } ;;
         stage) [ "$#" = 3 ] || { usage; return 2; } ;;
         uninstall)
@@ -717,12 +779,13 @@ run() {
     [ "$(readlink -f "$0")" = "$home/permanent.sh" ] && private_dir "$home" &&
         canonical_dir "$live" && one_mount /tmp '' tmpfs || { fail unverified_installation_paths; return 1; }
     if [ "$action" = status ]; then show_status; return; fi
-    mkdir "$lifecycle_lock" 2>/dev/null || { [ "$action" != service ] || return 75; fail lifecycle_busy; return 1; }
+    mkdir "$lifecycle_lock" 2>/dev/null || { case "$action" in service|upload-config|set-subscription) return 75;; esac; fail lifecycle_busy; return 1; }
     life_inode=$(inode "$lifecycle_lock") || return 1
     trap release_locks EXIT
     trap interrupt_transition HUP INT TERM
     load_trial || { fail reviewed_trial_library_unavailable; return 1; }
     case "$action" in
+        upload-config|set-subscription) managed_profile "$1" "$2" ;;
         service) managed_service "$2" ;;
         health) health_tick ;;
         provision)

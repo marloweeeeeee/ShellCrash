@@ -250,6 +250,26 @@ purge_metadata() {
     done
 }
 
+purge_profiles() (
+    dir=$state/profiles
+    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then exit 0; fi
+    directory "$dir" && [ "$(stat -c %d "$dir")" = "$(stat -c %d "$state")" ] &&
+        awk -v p="$dir" '$2==p || index($2,p "/")==1 {bad=1} END{exit bad}' "$mounts" ||
+        deny unsafe_profiles_directory
+    for member in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [ -e "$member" ] || [ -L "$member" ] || continue
+        case "${member##*/}" in
+            active|active.new) limit=2 ;;
+            [ab].yaml|[ab].yaml.new) limit=262144 ;;
+            [ab].url|[ab].url.new) limit=4096 ;;
+            *) deny unknown_profile_member ;;
+        esac
+        file_size "$member" "$limit" 0 >/dev/null || deny unsafe_profile_member
+        if [ "$1" = delete ]; then rm -f "$member" || deny partial_purge_retry; fi
+    done
+    if [ "$1" = delete ]; then rmdir "$dir" || deny partial_purge_retry; fi
+)
+
 purge_slots() {
     purge_idle || deny purge_requires_lifecycle_lock_and_no_live_bind
     if [ ! -e "$state" ] && [ ! -L "$state" ]; then
@@ -263,6 +283,7 @@ purge_slots() {
         sid=$(identity "$slots") || deny unsafe_slot_purge_path
         purge_slot_inventory
     fi
+    purge_profiles inventory || exit 1
     purge_metadata inventory
     # Preflight every managed directory and candidate entry before deletion;
     # do not replace unrelated files or cross unexpected bind mounts.
@@ -284,6 +305,7 @@ purge_slots() {
         done
         rmdir "$slots" || deny partial_purge_retry
     fi
+    purge_profiles delete || exit 1
     purge_metadata delete
     sync || deny partial_purge_retry
     printf '%s\n' 'persistent_slots=purged'

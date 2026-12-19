@@ -247,6 +247,7 @@ def collect_panel_v2(permanent, source=None):
 ''' + '        mode|set-mode|core-version|rules|update-rules) permanent_panel_control "$1" ;;\n'
            '        core-check) permanent_core_check ;;\n' + old)
     body = permanent_build.replace(files[menu].decode(), old, new)
+    body = permanent_build.replace(body,'echo "已有更新或接管操作。"; exit 1;', 'exit 75;')
     # Controller reads never open profile data. Keep the lifecycle lock and
     # check the live bind, without walking all three slots on each page load.
     body = permanent_build.replace(body, '    permanent_slots bound "$CRASHDIR/configs/direct" || exit 1',
@@ -255,12 +256,18 @@ def collect_panel_v2(permanent, source=None):
             [ "$CRASHDIR/configs/direct" -ef /data/userdisk/shellcrash-be6500/state/direct ] || exit 1 ;;
         *) permanent_slots bound "$CRASHDIR/configs/direct" || exit 1 ;;
     esac''')
-    # A profile update restarts the core. Respect explicit stop under the same lock.
-    body = permanent_build.replace(body, 'permanent_direct_apply() (', """permanent_direct_apply() (
-    if [ -d /tmp/ShellCrash-be6500-permanent/.service-stopped ]; then
-        echo "服务已手动停止，请先启动。"
-        exit 1
-    fi""")
+    # Discard legacy URL/rollback paths from the managed build only.
+    body = body[:body.index('direct_select() {')] + (src / "local.sh").read_text() + "\n" + body[body.index("direct_start() {"):]
+    body = body[:body.index("direct_apply() {")] + body[body.index("direct_command() ("):]
+    body = body[:body.index("        rollback) direct_apply")] + """        config-info|download-config|subscription|update-subscription)
+            permanent_with_lock profile_read "$1" ;;
+        *) exit 2 ;;
+    esac
+)
+set_core_config() { echo '请使用家庭网络面板管理本地配置。'; }
+""" + body[body.index("direct_nodes() {"):]
+    files["be6500-permanent.abi"] = b"2\n"
+    files["libs/local.lua"] = (src / "local.lua").read_bytes()
     # nodes.lua emits one escaped path and one compact JSON line.
     body = permanent_build.replace(body, r"""            path=$(printf '%s\n' "$pair" | head -n 1)
             body=$(printf '%s\n' "$pair" | tail -n 1)""", """            lf='
@@ -276,29 +283,6 @@ def collect_panel_v2(permanent, source=None):
     end = body.index("        *) exit 1 ;;", start)
     body = permanent_build.replace(body, body[start:end], '        measure) measure_node ;;\n')
     body = permanent_build.replace(body, "    query_nodes() {", (src / "measure.sh").read_text() + "    query_nodes() {")
-    # Replace both upstream equality paths. A live PID alone cannot prove
-    # that the current profile is serving traffic. Never restart on ambiguity.
-    legacy = '''        if [ -n "$direct_slot" ] && [ "$digest" = "$(sha256sum < "$core_config")" ] &&
-            [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] && pidof CrashCore >/dev/null; then
-            echo "配置未变。"
-            exit 0
-        fi
-'''
-    body = permanent_build.replace(body, legacy, '')
-    marker = '    [ -s "$file_tmp" ] && "$core" -t'
-    body = permanent_build.replace(body, marker, '''    if [ "$2" != rollback ] && [ -n "$direct_slot" ] &&
-        cmp -s "$file_tmp" "$core_config" &&
-        [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] && pidof CrashCore >/dev/null; then
-        direct_preflight "$file_tmp" || exit 1
-        if [ -s "$TMPDIR/crash_start_time" ] && [ ! -e "$CRASHDIR/.start_error" ] &&
-            cmp -s "$file_tmp" "$TMPDIR/config.yaml" && direct_ready; then
-            echo "配置未变。"
-            exit 0
-        fi
-        echo "运行状态未确认，已保留现有配置。"
-        exit 1
-    fi
-''' + marker)
     body = permanent_build.replace(body, 'direct_ready && return 0',
         'if direct_ready; then panel_restore_pins; return $?; else status=$?; fi')
     body = permanent_build.replace(body, '        status=$?\n        now=$(direct_now)', '        now=$(direct_now)')
@@ -317,4 +301,7 @@ def collect_panel_v2(permanent, source=None):
                    + "\n" + (src / "core-check.sh").read_text()).encode()
     tune_runtime(files, src)
     lean_runtime(files, src.parent)
+    bf = files["starts/bfstart.sh"].decode()
+    files["starts/bfstart.sh"] = permanent_build.replace(bf,
+        'direct_select boot || exit 1', 'umask 077\ndirect_select boot || exit 1\nsc_generated_config=$core_config\ntrap \'rm -f "$sc_generated_config"\' EXIT').encode()
     return files

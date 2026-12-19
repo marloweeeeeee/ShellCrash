@@ -16,13 +16,16 @@ case "$HTTP_HOST" in 127.0.0.1:9998|192.168.31.1:9998) ;; *) deny ;; esac
 case "$HTTP_ORIGIN" in ''|http://127.0.0.1:9998|http://192.168.31.1:9998) ;; *) deny ;; esac
 CONTENT_LENGTH=${CONTENT_LENGTH:-0}
 case "$CONTENT_LENGTH" in ''|*[!0-9]*) bad ;; esac
-[ "$CONTENT_LENGTH" -le 4096 ] || bad
+case "$QUERY_STRING" in
+    upload-config) [ "$CONTENT_LENGTH" -gt 0 ] && [ "$CONTENT_LENGTH" -le 262144 ] || bad ;;
+    *) [ "$CONTENT_LENGTH" -le 4096 ] || bad ;;
+esac
 case "$QUERY_STRING" in
     select|measure|pin|unpin)
         IFS= read -r group && IFS= read -r node || bad
         [ -n "$group" ] && [ -n "$node" ] || bad
         [ "$(printf '%s\n%s\n' "$group" "$node" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad ;;
-    overview|info|groups|status|refresh|rollback|mode|core-version|core-check|rules|update-rules) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
+    overview|info|groups|status|subscription|update-subscription|config-info|download-config|mode|core-version|core-check|rules|update-rules) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
     service)
         IFS= read -r desired || bad
         case "$desired" in start|stop|restart) ;; *) bad ;; esac
@@ -35,10 +38,7 @@ case "$QUERY_STRING" in
         [ "$(printf '%s\n' "$desired" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad
         extra=''
         if IFS= read -r extra || [ -n "$extra" ]; then bad; fi ;;
-    apply)
-        IFS= read -r link || bad
-        case "$link" in https://?*) ;; *) bad ;; esac
-        [ "$(printf '%s\n' "$link" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad ;;
+    upload-config|set-subscription) [ "$CONTENT_LENGTH" -gt 0 ] || bad ;;
     *) bad ;;
 esac
 # Accept only a web root that contains this exact CGI script. Some uhttpd
@@ -129,27 +129,28 @@ if [ "$QUERY_STRING" = status ]; then
     result=$(run status) || reply '503 Service Unavailable' '{"error":"status"}'
     case "$result" in '{"slot":'*'}') reply '200 OK' "$result" ;; *) reply '503 Service Unavailable' '{"error":"status"}' ;; esac
 fi
-# A service may inherit stdout. Do not keep the CGI response pipe open.
-out=$(mktemp /tmp/sc-panel.XXXXXX) || reply '503 Service Unavailable' '{"error":"storage"}'
-trap 'rm -f "$out"' EXIT
-printf '%s\n' "$link" | run "$QUERY_STRING" > "$out"
-rc=$?
-result=$(cat "$out")
-if [ "$rc" = 0 ]; then
-    case "$result" in
-        *配置未变*) reply '200 OK' '{"result":"unchanged"}' ;;
-        *) reply '200 OK' '{"result":"applied"}' ;;
-    esac
-fi
-case "$result" in
-    *原服务未能恢复*) error=restore ;;
-    *运行状态未确认*) error=unverified ;;
-    *服务已手动停止*) error=stopped ;;
-    *已有更新*) error=busy ;;
-    *下载失败*|*2\ MiB*) error=download ;;
-    *启动或保存失败*) error=start ;;
-    *配置保存失败*) error=storage ;;
-    *校验*|*不匹配*|*端口*|*配置文件为空*) error=validation ;;
-    *) error=failed ;;
+# Body length and secrets never appear in logs. Only a reviewed status
+# code or a projected JSON response may leave the router.
+rc=0
+case "$QUERY_STRING" in
+    upload-config|set-subscription)
+        env -i PATH="$PATH" HOME=/root USER=root /bin/sh /data/shellcrash-be6500/permanent.sh \
+            "$QUERY_STRING" "$CONTENT_LENGTH" >/dev/null 2>&1 || rc=$?
+        case "$rc" in
+            0) reply '200 OK' '{"result":"applied"}' ;;
+            20) reply '200 OK' '{"result":"unchanged"}' ;;
+        esac ;;
+    subscription|update-subscription|config-info|download-config)
+        result=$(run "$QUERY_STRING") || rc=$?
+        if [ "$rc" = 0 ]; then
+            case "$result" in '{'*'}') reply '200 OK' "$result" ;; esac
+        fi ;;
+    *) bad ;;
+esac
+case "$rc" in
+    21) error=validation ;; 22) error=storage ;; 23) error=unverified ;;
+    24) error=pins ;; 25) error=subscription ;; 26) error=stopped ;;
+    27) error=uncertain ;; 28) error=start ;; 29) error=restore ;;
+    75) error=busy ;; *) error=failed ;;
 esac
 reply '409 Conflict' "{\"error\":\"$error\"}"

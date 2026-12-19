@@ -216,8 +216,6 @@ footer{justify-content:flex-end}
  #manage .row{min-height:49px;padding:12px 20px;font-size:15px}
  #manage .list:first-of-type{display:flex;flex-direction:column}
  #manage .list:first-of-type .row{min-height:52px}
- #manage .list:first-of-type li:nth-child(2){order:1}
- #manage [data-action=rollback]::after{content:'›';margin-left:auto;color:var(--muted);font-size:20px}
  #manage .value{font-size:15px}
  #manage .detail{margin-top:4px}
  .service,.advance{background:var(--card);border:1px solid var(--line);border-radius:16px;margin-top:14px;padding:0 19px;min-height:59px;font-size:15px}
@@ -256,3 +254,12 @@ footer{justify-content:flex-end}
  .service,.advance{margin-top:10px;min-height:50px}
  summary{min-height:48px;padding-block:10px}
 }
+.rules-row{display:flex;align-items:stretch}
+.rules-row>.row{flex:1;min-width:0}
+#manage .rules-row>.link{flex:none;padding-inline:18px;min-width:64px}
+.feed-edit,.advance>button{border-top:1px solid var(--line)}
+.feed-edit summary{display:flex;justify-content:space-between;align-items:center;cursor:pointer}
+.feed-edit summary::after,.feed-edit summary::-webkit-details-marker{display:none}
+.feed-edit[open] summary .link{display:none}
+#manage .advance>button{width:100%;min-height:52px;padding:12px 0;text-align:left}
+#manage .advance .row{justify-content:space-between}

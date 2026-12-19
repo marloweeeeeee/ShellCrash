@@ -262,6 +262,18 @@ esac
         headers, value=rr.stdout.split(b"\r\n\r\n",1)
         return int(headers.split(b" ",2)[1]),json.loads(value)
 
+    def test_local_contract(self):
+        manager=self.cgi.parent/"mock"
+        manager.write_text('test "$2" = "$(wc -c)" || exit 21')
+        self.cgi.write_text(self.cgi.read_text().replace("/data/shellcrash-be6500/permanent.sh",str(manager)))
+        for op,body in (("upload-config","测"*2000),("set-subscription","https://demo.invalid/private")):
+            self.assertEqual(self.call(op,body),(200,{"result":"applied"}))
+            self.assertEqual(self.call(op,body,HTTP_ORIGIN="https://foreign.invalid")[0],403)
+            self.assertEqual(self.call(op,body,REQUEST_METHOD="GET")[0],403)
+        self.assertEqual(self.call("upload-config","a"*262145)[0],400)
+        for op in ("refresh","apply","rollback"):
+            self.assertEqual(self.call(op)[0],400)
+
     def test_dashboard_contract(self):
         self.assertEqual(self.call("info"),(200,{"rss":41000}))
         self.assertTrue(self.call("overview")[1]["status"]["running"])

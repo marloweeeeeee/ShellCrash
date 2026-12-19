@@ -27,14 +27,13 @@
 <section id="manage" hidden>
 <header><button data-tab="overview" type="button">‹ 家庭网络</button></header>
 <h1>设置</h1>
-<h2>配置与规则</h2>
+<h2>订阅与规则</h2>
 <ul class="list">
-<li><button type="button" class="row" data-action="sync"><span><strong>同步配置</strong><span class="detail" id="sync-time"></span></span><span class="link">同步</span></button></li>
-<li><button type="button" class="row" data-action="rollback">恢复上一版配置</button></li>
+<li><button type="button" class="row" data-action="update-subscription" disabled><span><strong>节点订阅</strong><span class="detail" id="fleet-time">读取中</span></span><span class="link">更新</span></button></li>
+<li class="rules-row"><button type="button" class="row" data-action="rules"><span><strong>规则集</strong><span class="detail" id="rules-time">读取中</span></span></button><button type="button" class="link" data-action="update-rules" disabled>更新</button></li>
 <li class="compact-service"><button type="button" class="row" data-action="svc-start">启动服务</button></li>
 <li class="compact-service"><button type="button" class="row" data-action="svc-restart">重启服务</button></li>
 <li class="compact-service"><button type="button" class="row" data-action="svc-stop">停止服务</button></li>
-<li><button type="button" class="row" data-action="rules"><span><strong>规则集</strong><span class="detail" id="rules-time">读取中</span></span><span class="link">查看</span></button></li>
 </ul>
 <h2>运行信息</h2>
 <ul class="list">
@@ -49,8 +48,11 @@
 <button type="button" data-action="svc-restart" disabled>重启</button>
 <button type="button" data-action="svc-stop" disabled>停止</button></div>
 <details class="advance"><summary>高级设置</summary>
-<button type="button" data-action="core">检查内核更新</button>
-<div class="advanced-input"><label for="subscription-url">新配置地址</label><input class="search" id="subscription-url" type="password" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://"><button class="button" type="button" id="subscription-apply" disabled>替换配置地址</button></div></details>
+<details class="feed-edit"><summary>节点订阅地址<span class="link">修改</span></summary>
+<div class="advanced-input"><label for="subscription-url">新订阅地址</label><input class="search" id="subscription-url" type="password" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://"><button class="button" type="button" id="subscription-apply" disabled>替换订阅地址</button></div></details>
+<button class="row" type="button" data-action="config"><span><strong>Mihomo 配置</strong><span id="sync-time" class="detail"></span></span><span class="link">管理</span></button>
+<input id="upload-file" type="file" accept=".yaml,.yml" hidden>
+<button type="button" data-action="core">检查内核更新</button></details>
 </section>
 </main>
 <dialog id="dialog" aria-labelledby="sheet-title"><div class="sheet"><div class="sheet-head"><h2 id="sheet-title"></h2><button type="button" class="close" id="close" aria-label="关闭">×</button></div><p class="lede" id="sheet-note"></p><div id="sheet-content"></div><div class="actions" id="sheet-actions"></div></div></dialog>

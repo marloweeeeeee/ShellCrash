@@ -14,7 +14,11 @@ permanent_panel_controller() (
     shift 2
     max_time=2
     case "$method:$resource" in
-        GET:configs|GET:version|GET:providers/rules|PATCH:configs) set -- -f "$@" ;;
+        GET:configs|GET:version|GET:providers/rules|GET:providers/proxies/fleet|PATCH:configs) set -- -f "$@" ;;
+        PUT:providers/proxies/fleet)
+            [ "$#" -eq 0 ] || exit 1
+            max_time=30
+            set -- --output /dev/null --write-out '%{http_code}' ;;
         PUT:providers/rules/*)
             [ "$#" -eq 0 ] || exit 1
             key=${resource#providers/rules/}

@@ -7,7 +7,8 @@
   const routes = Object.freeze({
     overview: 12000, info: 4000, pin: 12000, unpin: 12000, status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
     'core-check': 15000, rules: 10000, 'update-rules': 100000,
-    select: 12000, measure: 22000, refresh: 400000, rollback: 400000, apply: 400000, service: 400000
+    select: 12000, measure: 22000, subscription: 10000, 'update-subscription': 45000,
+    'config-info': 10000, 'download-config': 15000, 'upload-config': 400000, 'set-subscription': 400000, service: 400000
   });
   const labels = Object.freeze({ rule: '分流', direct: '直连', global: '全局' });
   const choiceKinds = new Set(['node', 'group', 'action', 'unknown']);
@@ -30,7 +31,9 @@
     status: '暂时读不到运行状态。',
     stopped: '请先启动代理服务，再更新配置。',
     busy: '路由器正在更新，请稍后重新读取。',
-    download: '配置下载失败，请检查现有配置源。',
+    pins:'固定节点或策略组异常，请核实 AI 出口。',
+    subscription:'无法验证节点订阅，请检查订阅源。',
+    uncertain:'订阅更新结果未确认，请稍后刷新。',
     validation: '配置校验失败，未确认应用。',
     unverified: '配置内容相同，但运行状态未确认。已保留现有配置，请检查服务。',
     storage: '配置保存失败，请检查路由器存储。',
@@ -71,7 +74,11 @@
       if (!['start','stop','restart'].includes(item)) throw fail('invalid');
       return item + '\n';
     }
-    if (op === 'apply') {
+    if (op === 'upload-config') {
+      if (typeof item!=='string' || !item || new TextEncoder().encode(item).length>262144) throw fail('invalid');
+      return item;
+    }
+    if (op === 'set-subscription') {
       if (!validUrl(item)) throw fail('invalid');
       return item + '\n';
     }
@@ -179,9 +186,18 @@
       case 'service':
         if (!['started','stopped','restarted'].includes(data.result)) throw fail('malformed');
         return data.result;
-      case 'refresh':
-      case 'rollback':
-      case 'apply':
+      case 'subscription':
+      case 'update-subscription':
+        if(!Number.isSafeInteger(data.count) || data.count<1 || typeof data.updatedAt!=='string') throw fail('malformed');
+        return {count:data.count,updatedAt:data.updatedAt};
+      case 'config-info':
+        if(!Number.isSafeInteger(data.bytes) || !Number.isSafeInteger(data.applied)) throw fail('malformed');
+        return data;
+      case 'download-config':
+        if(typeof data.template!=='string'||!data.template.includes('__FLEET_URL__')) throw fail('malformed');
+        return data.template;
+      case 'upload-config':
+      case 'set-subscription':
         if (!['applied', 'unchanged'].includes(data.result)) throw fail('malformed');
         return data.result;
       default: throw fail('invalid');
@@ -501,7 +517,7 @@
         b.classList.remove('muted'); b.disabled = busy || !modeWritable || !modeName(b.dataset.mode);
         b.setAttribute('aria-pressed', String(currentMode !== null && b.dataset.mode === currentMode));
       }
-      set('sync-time', status?.applied ? '应用于 ' + fmtTime(status.applied) : '当前配置应用时间未确认');
+
       const shown = visibleGroups();
       set('uptime',duration());
       rows.clear();
@@ -553,8 +569,9 @@
       }
       for (const b of actions) {
         switch (b.dataset.action) {
-          case 'sync': b.disabled = busy || !status?.running || !status.slot; break;
-          case 'rollback': b.disabled = busy || !status?.running || status?.rollback !== true; break;
+          case 'config': b.disabled=busy; break;
+          case 'update-subscription':
+          case 'update-rules':
           case 'rules': b.disabled = busy || status?.running !== true; break;
           case 'core': b.disabled = busy; break;
           case 'svc-start': b.disabled = busy || status?.running !== false; break;
@@ -799,6 +816,7 @@
       if ($('version')) $('version').title = meta.getAttribute('data-revision') || '';
       set('duration',duration());
       await api('core-version').then(v=>set('core-note',v)).catch(()=>set('core-note','暂不可用'));
+      await localInfo();
       readRules().catch(()=>set('rules-time','暂不可用'));
       try {
         const info=await api('info');
@@ -863,7 +881,7 @@
             updateRules();
           });
           update.disabled = !rules.some(rule=>rule.updatable);
-          sheet('规则集', '只刷新当前支持的规则，不重新同步配置，也不切换服务。', ruleDetails(rules), [update]);
+          sheet('规则集', '只刷新当前支持的规则，不替换本地配置，也不切换服务。', ruleDetails(rules), [update]);
           note('');
         } catch (err) {
           const issue = readError('rules', err);
@@ -893,28 +911,79 @@
           details.push(...ruleDetails(rules));
         } catch (err) { details.push(el('p','detail',readError('rules',err))); }
         sheet('规则集更新结果', result.uncertain.length ? '有未确认的结果，不会自动重试。' :
-          '只更新规则集，未重新同步配置。', details);
+          '只更新规则集，未替换本地配置。', details);
         note(summary.join('，') + '。',Boolean(result.failed.length || result.uncertain.length));
       });
     }
-    function syncOrRollback(op, item) {
-      return task(op === 'rollback' ? '正在恢复上一版，请保持页面打开…' : '正在同步配置，请保持页面打开…', async () => {
+    let lastCount=null;
+    function subscriptionLabel(feed) {
+      lastCount=feed.count;
+      const t=Date.parse(feed.updatedAt);
+      set('fleet-time',feed.count+' 个节点 · '+(t>0 ? fmtTime(t/1000)+' 更新' : '更新时间未知'));
+    }
+    async function localInfo() {
+      try { subscriptionLabel(await api('subscription')); }
+      catch { lastCount=null; set('fleet-time','暂未读取节点信息'); }
+      try {
+        const meta=await api('config-info');
+        set('sync-time',fmtTime(meta.applied)+' · '+Math.ceil(meta.bytes/1024)+' KB');
+      } catch { set('sync-time','暂未读取本地配置'); }
+    }
+    function updateFeed() {
+      if (measuring) return note('请等测速完成后再更新。');
+      return task('正在更新节点订阅…',async()=>{
+        const prior=lastCount;
+        let feed,problem;
         generation++;
-        let result;
-        let rejected = null;
-        try { result = await api(op,item); } catch (err) { rejected = err; }
+        try { feed=await api('update-subscription'); }
+        catch (e) { problem=errors[e.code]||errors.failed; }
         results.clear();
-        const issue = await reload();
-        if (!$('manage').hidden && !issue) loadInfo();
-        if (rejected) {
-          note((errors[rejected.code] || errors.failed) + (issue ? ' 当前状态也未确认。' : ''), true);
-        } else {
-          const msg = result === 'unchanged' ? '配置未变，无需重启。' :
-            op === 'rollback' ? '后端已确认恢复上一版。' : '后端已确认应用配置。';
-          note(msg + (issue ? ' 本次没有读回全部状态。' : ''), Boolean(issue));
-        }
+        const issue=await reload();
+        if (feed) subscriptionLabel(feed);
+        if (problem || issue) return note(problem || issue,true);
+        const change=prior===null ? 0 : feed.count-prior;
+        note('订阅已更新，'+(change>0?'新增 '+change+' 个，':change<0?'减少 '+(-change)+' 个，':'')+'共 '+feed.count+' 个节点');
       });
     }
+    function replaceLocal(op,item) {
+      return task('正在校验并应用，请保持页面打开…',async()=>{
+        generation++;
+        let result,problem;
+        try { result=await api(op,item); }
+        catch (e) { problem=errors[e.code]||errors.failed; }
+        results.clear();
+        const issue=await reload();
+        if (!$('manage').hidden && !issue) loadInfo();
+        if (problem || issue) return note(problem || issue,true);
+        note(result==='unchanged'?'内容未变，无需重启。':op==='set-subscription'?'订阅地址已替换。':'本地配置已应用。');
+      });
+    }
+    function configSheet() {
+      const upload=button('button primary','上传替换',()=>{ closeSheet(); $('upload-file').click(); });
+      upload.disabled=!status?.running;
+      const save=button('button','下载模板',()=>{
+        closeSheet();
+        task('正在导出…',async()=>{
+          const text=await api('download-config');
+          const link=doc.createElement('a');
+          link.href=URL.createObjectURL(new Blob([text],{type:'application/yaml'}));
+          link.download='LAOBAI-HOME.yaml';
+          doc.body.append(link);link.click();link.remove();
+          win.setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+          note('已生成配置模板。');
+        });
+      });
+      sheet('Mihomo 配置','请先下载模板再修改，保留订阅和密钥占位符。支持 UTF-8 YAML，最大 256 KiB。',[],[save,upload]);
+    }
+    if ($('upload-file')) $('upload-file').onchange=async e=>{
+      const file=e.target.files[0];e.target.value='';
+      if (!file || busy) return;
+      if (!/\.ya?ml$/i.test(file.name) || !file.size || file.size>262144) return note('请选择不超过 256 KiB 的 YAML 文件。',true);
+      try {
+        const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+        if(!busy && !dialog.open) confirm('替换本地配置？','校验通过后代理会短暂中断。启动失败将自动尝试恢复。','确认替换',()=>replaceLocal('upload-config',text));
+      } catch { note('无法读取文件，请检查 UTF-8 编码。',true); }
+    };
     function serviceAction(action) {
       const titles = {start:'正在启动服务…',stop:'正在停止服务…',restart:'正在重启服务…'};
       const done = {started:'服务已启动。',stopped:'代理服务已停止。',restarted:'服务已重启。'};
@@ -937,8 +1006,9 @@
       switch (b.dataset.action) {
         case 'core': checkCore(); break;
         case 'rules': showRules(); break;
-        case 'sync': syncOrRollback('refresh'); break;
-        case 'rollback': confirm('恢复上一版？','会恢复已保存的上一版配置和对应链接。','确认恢复',() => syncOrRollback('rollback')); break;
+        case 'update-subscription': updateFeed(); break;
+        case 'config': configSheet(); break;
+        case 'update-rules': updateRules(); break;
         case 'svc-start': serviceAction('start'); break;
         case 'svc-stop': confirm('停止代理服务？','停止后固定出口保护将暂停。重启路由器会重新接管。','确认停止',() => serviceAction('stop')); break;
         case 'svc-restart': confirm('重启代理服务？','代理会断开几秒后恢复。','确认重启',() => serviceAction('restart')); break;
@@ -950,14 +1020,15 @@
       apply.onclick = () => {
         if (busy || !status || apply.disabled) return;
         const url = field.value;
-        if (!validUrl(url)) { note('请输入有效的 HTTPS 配置直链（最长 4095 字节）。',true); return; }
+        if (!validUrl(url)) { note('请输入有效的 HTTPS 订阅地址（最长 4095 字节）。',true); return; }
         // Clear even before confirmation; cancellation/close/escape cannot leave
         // the new sensitive address displayed, stored, or copied into the sheet.
         field.value = '';
-        confirm('替换配置地址？','会下载和校验新配置。此处不显示链接。', '确认替换并同步',
-          () => syncOrRollback('apply',url));
+        confirm('替换订阅地址？','将验证新订阅并重启代理，网络会短暂中断。','确认替换',
+          () => replaceLocal('set-subscription',url));
       };
       field.closest?.('details')?.addEventListener('toggle',e=>{if(!e.target.open)field.value='';});
+      field.closest?.('.advance')?.addEventListener('toggle',e=>{if(!e.target.open)field.value='';});
       field.form?.addEventListener('submit', event => { event.preventDefault(); apply.click(); });
     }
     $('close').onclick = () => { if (!picker || !busy) closeSheet(); };

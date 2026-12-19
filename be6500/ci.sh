@@ -5,7 +5,7 @@ lua -e 'require("cjson")'
 busybox ash -c 'PATH=/nonexistent; for t in od jq python python3 nohup hostname unshare; do
     if command -v "$t"; then echo "Use non-standalone BusyBox for restricted PATH tests" >&2; exit 1; fi
 done'
-for test in test-dashboard.py test-permanent-selection.py panel-v2/test-control.py \
+for test in test-dashboard.py test-local.py test-permanent-selection.py panel-v2/test-control.py \
     test_panel_v2_build.py test-lean-runtime.py test_permanent_runtime.py test-profile-optimizer.py
 do
     python3 -B "$test"
