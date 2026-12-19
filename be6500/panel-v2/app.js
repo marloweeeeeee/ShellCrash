@@ -418,9 +418,14 @@
         (win.setTimeout || setTimeout)(() => $('toast').hidden = true, 1850);
     }
     const fmtTime = n => n ? new Date(n * 1000).toLocaleString('zh-CN', { hour12: false }) : '暂无记录';
+    const groupOrder = ['🚀 默认','🤖 AI','🎬 流媒体','📲 Telegram','🎮 游戏'];
     function visibleGroups() {
       // Unknown mode is not an assumption of rule mode: show what the API returned.
-      return groups.filter(g => g.name !== 'GLOBAL' || currentMode == null || currentMode === 'global');
+      return groups.filter(g => g.name !== 'GLOBAL' || currentMode == null || currentMode === 'global')
+        .slice().sort((a,b) => {
+          const ia = groupOrder.indexOf(a.name), ib = groupOrder.indexOf(b.name);
+          return (ia < 0 ? groupOrder.length : ia) - (ib < 0 ? groupOrder.length : ib);
+        });
     }
     function delayText(v) {
       return v?.waiting ? '测试中…' : v?.error ? '未测得' : v?.delay != null ? v.delay + ' ms' : '';
