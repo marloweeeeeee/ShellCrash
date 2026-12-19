@@ -7,7 +7,45 @@ import permanent_build
 
 VERSION = "0.6.1-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
-STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
+STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js", "web/icon.png"))
+
+
+def icon_png(size=180):
+    """Pine-green home-screen icon: layered mountains + sun, stdlib only."""
+    import struct, zlib
+    def px(x, y):
+        u, v = x / size, y / size
+        # deep green gradient sky
+        r, g, b = 18, 61, 46
+        r += int(10 * v); g += int(22 * v); b += int(14 * v)
+        # sun
+        if (u - 0.72) ** 2 + (v - 0.28) ** 2 < 0.012:
+            return (232, 197, 120)
+        # far ridge
+        ridge = 0.62 - 0.28 * abs(u - 0.30) - 0.10 * u
+        if v > ridge:
+            r, g, b = 34, 96, 68
+        # near ridge
+        ridge2 = 0.78 - 0.34 * abs(u - 0.68)
+        if v > ridge2:
+            r, g, b = 13, 46, 34
+        # pine silhouette center-left
+        cx = 0.36
+        if abs(u - cx) < 0.012 and 0.52 < v < 0.86:
+            return (8, 32, 23)
+        for i, (cy, w) in enumerate(((0.40, 0.055), (0.50, 0.085), (0.61, 0.115))):
+            if cy < v < cy + 0.16 and abs(u - cx) < w * (1 - (v - cy) / 0.16):
+                return (10, 40, 28)
+        return (r, g, b)
+    raw = b""
+    for y in range(size):
+        raw += b"\x00" + b"".join(bytes(px(x, y)) for x in range(size))
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
 def static_mtime():
@@ -138,6 +176,7 @@ def collect_panel_v2(permanent, source=None):
     src = source or Path(__file__).resolve().parent / "panel-v2"
     files = dict(permanent)
     files["be6500.version"] = (VERSION + "\n").encode()
+    files["web/icon.png"] = icon_png()
     for old, new in (
         ("index.html", "web/index.html"),
         ("style.css", "web/style.css"),
