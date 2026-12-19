@@ -277,6 +277,25 @@ async function startup() {
   assert.deepEqual(calls,Array(4).fill(['overview','']));
 }
 
+async function wideBoot() {
+  const {doc,ids}=fakePage(), calls=[];
+  const win={matchMedia:()=>({matches:true}),fetch:async url=>{
+    const op=url.split('?')[1];
+    calls.push(op);
+    if(op==='overview')return json({status,groups,pins:{},delays:{}});
+    if(op==='rules')return json({rules:ruleList});
+    if(op==='core-version')return json({version:'Alpha-test'});
+    if(op==='info')return json({rss:40960});
+    throw Error(op);
+  }};
+  win.self=win.top=win;
+  await init(doc,win).ready;
+  await flush();
+  assert.ok(!ids.overview.hidden && !ids.manage.hidden);
+  assert.equal(ids.memory.textContent,'40.0 MiB');
+  assert.deepEqual(calls.sort(),['core-version','info','overview','rules']);
+}
+
 async function ui() {
   const { doc, ids, lists } = fakePage();
   const calls=[], probes=new Map();
@@ -326,7 +345,8 @@ async function ui() {
   const prefs=new Map();
   win.localStorage={getItem:k=>prefs.get(k),setItem:(k,v)=>prefs.set(k,v)};
   const media={matches:true,addEventListener:(type,fn)=>media.change=fn};
-  win.matchMedia=()=>media;
+  const wide={matches:false,addEventListener:(type,fn)=>wide.change=fn};
+  win.matchMedia=q=>q.includes('min-width')?wide:media;
   await init(doc,win).ready;
   assert.equal(doc.documentElement.dataset.theme,'dark');
   media.matches=false;media.change();
@@ -536,12 +556,22 @@ async function ui() {
   assert.ok(action('svc-start').disabled);
   assert.deepEqual(calls.filter(x=>x[0]==='service'),[['service','stop\n'],['service','start\n']]);
   assert.equal(ids['actual-mode'].textContent,'全局');
+  lists['[data-tab]'].find(x=>x.dataset.tab==='overview').click();
+  calls.length=0;
+  wide.matches=true; wide.change(); await flush();
+  assert.ok(!ids.overview.hidden && !ids.manage.hidden);
+  assert.deepEqual(calls.map(x=>x[0]).sort(),['core-version','info','rules']);
+  ids['subscription-url'].value=token;
+  wide.matches=false; wide.change();
+  assert.ok(!ids.overview.hidden && ids.manage.hidden);
+  assert.equal(ids['subscription-url'].value,'');
 }
 
 (async()=>{
   await transport();
   await operations();
   await startup();
+  await wideBoot();
   await ui();
   console.log('panel-v2 API, confirmed operations and DOM contract tests passed');
 })().catch(err=>{console.error(err);process.exitCode=1;});

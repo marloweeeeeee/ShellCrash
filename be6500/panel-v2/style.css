@@ -186,3 +186,73 @@ footer{justify-content:flex-end}
 #groups .current{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #sheet-content strong{overflow-wrap:anywhere}
 #sheet-actions .button{min-width:0}
+
+/* Pine wide layout. Keep the same breakpoint as layout() in app.js. */
+.hardware,.service{display:none}
+@media(min-width:720px){
+ main{display:grid;width:100%;max-width:1192px;padding:3vh max(20px,2.1vw,env(safe-area-inset-left)) 16px;
+  grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);column-gap:clamp(16px,2.35vw,36px)}
+ #panel-error,#overview>header{grid-column:1/-1}
+ #overview:not([hidden]){display:contents}
+ #overview>header{height:64px;margin:0 0 22px;border-bottom:1px solid var(--line);padding-bottom:14px}
+ .hardware{display:block;font-size:13px;color:var(--muted);padding-left:18px;margin:0 auto 0 18px;border-left:1px solid var(--line)}
+ .brand{margin-right:0;font-size:16px}
+ [data-tab],#manage header,#manage h1,.compact-service{display:none}
+ .hero{padding:30px 22px 22px}
+ .land{height:202px;top:-4px;right:-2%}
+ .intro{margin:0 8px 44px}
+ #run-state{font-size:31px}
+ #uptime{font-size:15px}
+ .modes{background:#183b30cf}
+ .section-head{margin:22px 3px 12px}
+ #groups{gap:10px;grid-template-columns:minmax(0,1fr)}
+ #groups .row{min-height:74px;padding-right:20px}
+ #groups .stack{flex:1;display:flex;align-items:center;gap:16px}
+ #groups .current{margin-left:auto;font-size:15px;min-width:0}
+ #groups .chev,#groups .latency{flex:none;margin-left:4px}
+ #groups .pinTarget{width:68px;padding-left:8px}
+ #manage h2{margin:22px 4px 12px;font-size:19px;color:var(--ink)}
+ #manage h2:first-of-type{margin-top:0}
+ #manage .row{min-height:49px;padding:12px 20px;font-size:15px}
+ #manage .list:first-of-type{display:flex;flex-direction:column}
+ #manage .list:first-of-type .row{min-height:52px}
+ #manage .list:first-of-type li:nth-child(2){order:1}
+ #manage [data-action=rollback]::after{content:'›';margin-left:auto;color:var(--muted);font-size:20px}
+ #manage .value{font-size:15px}
+ #manage .detail{margin-top:4px}
+ .service,.advance{background:var(--card);border:1px solid var(--line);border-radius:16px;margin-top:14px;padding:0 19px;min-height:59px;font-size:15px}
+ .service{display:flex;align-items:center;gap:10px}
+ .service strong{margin-right:auto}
+ .service button{font-size:14px;background:var(--track);color:var(--ink);border-radius:9px;padding:6px 17px}
+ .service button:last-child{color:#ba5039;background:transparent}
+ html[data-theme=dark] .service button:last-child{color:#ffa48d}
+ summary{display:flex;align-items:center;justify-content:space-between;min-height:56px}
+ summary::-webkit-details-marker{display:none}
+ summary::after{content:'＋';color:var(--muted)}
+ details[open] summary::after{content:'−'}
+}
+@media(min-width:720px) and (max-width:1050px){
+ #groups .stack{display:grid;gap:2px;grid-template-columns:minmax(0,1fr)}
+ #groups .current{margin:0;font-size:14px;max-width:100%}
+ .land{height:162px;right:-7%}
+ .hero{padding-inline:14px}
+ #groups .pinTarget{width:56px}
+ #groups .row,#manage .row{padding-right:12px}
+ #manage .row{padding-left:12px}
+ .service{gap:6px;padding-inline:12px}
+ .service button{padding-inline:12px;min-height:44px}
+ #manage .link{flex:none}
+}
+@media(min-width:720px) and (max-height:820px){
+ main{padding-block:8px}
+ #overview>header{height:50px;margin-bottom:12px;padding-bottom:6px}
+ .hero{padding-block:18px 14px}
+ .intro{margin-bottom:20px}
+ .land{height:152px}
+ .section-head,#manage h2{margin-block:12px 7px}
+ #groups{gap:6px}
+ #groups .row{min-height:64px;padding-block:7px}
+ #manage .row,#manage .list:first-of-type .row{min-height:44px;padding-block:8px}
+ .service,.advance{margin-top:10px;min-height:50px}
+ summary{min-height:48px;padding-block:10px}
+}

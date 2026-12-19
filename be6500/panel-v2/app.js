@@ -567,11 +567,15 @@
       if ($('subscription-url')) $('subscription-url').disabled = busy || !status?.running;
       if ($('subscription-apply')) $('subscription-apply').disabled = busy || !status?.running;
     }
+    const wide = win.matchMedia?.('(min-width: 720px)');
+    function layout() {
+      for (const x of ['overview','manage']) $(x).hidden = !wide?.matches && x !== tab;
+      if ($('manage').hidden) $('subscription-url').value='';
+    }
     function navigate(to) {
       if (!['overview','manage'].includes(to)) return;
       tab = to;
-      if (tab!=='manage') $('subscription-url').value='';
-      for (const x of ['overview','manage']) $(x).hidden = x !== tab;
+      layout();
       for (const b of tabs) {
         if (b.dataset.tab === tab) b.setAttribute('aria-current','page');
         else b.removeAttribute('aria-current');
@@ -901,7 +905,7 @@
         try { result = await api(op,item); } catch (err) { rejected = err; }
         results.clear();
         const issue = await reload();
-        if (tab==='manage' && !issue) loadInfo();
+        if (!$('manage').hidden && !issue) loadInfo();
         if (rejected) {
           note((errors[rejected.code] || errors.failed) + (issue ? ' 当前状态也未确认。' : ''), true);
         } else {
@@ -921,7 +925,7 @@
         results.clear();
         const wantRunning = action !== 'stop';
         const issue = await reload();
-        if (tab==='manage' && !issue) loadInfo();
+        if (!$('manage').hidden && !issue) loadInfo();
         if (rejected) note((errors[rejected.code] || errors.failed) + (issue ? ' 当前状态也未确认。' : ''), true);
         else if (issue || status?.running !== wantRunning || result !== (action==='stop'?'stopped':action+'ed') || (wantRunning && !groupReady))
           note('服务状态未确认，请稍后刷新。', true);
@@ -961,11 +965,19 @@
     function readPanel(successMessage) {
       return task('正在读取路由器状态…', async () => {
         const issue = await reload();
+        if (wide?.matches) loadInfo();
         note(issue || successMessage, Boolean(issue));
       });
     }
     $('reload').onclick = () => readPanel('状态已重新读取。');
     doc.documentElement.setAttribute('data-panel-boot', PANEL_VERSION);
+    const resize = () => {
+      const wasHidden = $('manage').hidden;
+      layout();
+      if (wasHidden && wide.matches) loadInfo();
+    };
+    if (wide?.addEventListener) wide.addEventListener('change',resize);
+    else wide?.addListener?.(resize);
     navigate('overview');
     const ready = readPanel('');
     return { ready };
