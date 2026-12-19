@@ -125,6 +125,7 @@ if [ "$rc" = 0 ]; then
 fi
 case "$result" in
     *原服务未能恢复*) error=restore ;;
+    *运行状态未确认*) error=unverified ;;
     *已有更新*) error=busy ;;
     *下载失败*|*2\ MiB*) error=download ;;
     *启动或保存失败*) error=start ;;

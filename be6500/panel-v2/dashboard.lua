@@ -65,14 +65,20 @@ if op=="overview" then
     local list=inventory.groups
     status.unavailable=inventory.unavailable
     local started=tonumber((read(arg[5].."/crash_start_time",32)))
-    local delays={}
+    -- Use the same slot snapshot as the status, including legacy one-line indexes.
+    local revision=status.slot.."-"..(type(status.applied_at)=="number" and string.format("%.0f",status.applied_at) or "")
+    local delays,seen={},{}
     for _,g in ipairs(list) do
         for n,k in pairs(g.kinds) do
-            local path=k=="node" and delayfile(n)
-            if path and not delays[n] then
-                local ok,d=pcall(json.decode,read(path,512) or "")
-                if ok and type(d)=="table" and d.revision==arg[4] and type(d.delay)=="number"
-                    and type(d.time)=="number" then delays[n]={delay=d.delay,time=d.time} end
+            if k=="node" and not seen[n] then
+                seen[n]=true
+                local path=delayfile(n)
+                local raw=path and read(path,512)
+                if raw then
+                    local ok,d=pcall(json.decode,raw)
+                    if ok and type(d)=="table" and d.revision==revision and type(d.delay)=="number"
+                        and type(d.time)=="number" then delays[n]={delay=d.delay,time=d.time} end
+                end
             end
         end
     end

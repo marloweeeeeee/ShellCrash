@@ -38,7 +38,11 @@ class PanelV2Build(unittest.TestCase):
                         "starts/singbox_config_check.sh", "menus/providers_singbox.sh",
                         "starts/check_network.sh", "starts/clash_check.sh",
                         "starts/clash_config_check.sh", "starts/clash_modify.sh",
-                        "singbox_providers.list"})
+                        "singbox_providers.list",
+                        "starts/check_core.sh", "starts/core_exchange.sh", "libs/check_cpucore.sh",
+                        "libs/check_dir_avail.sh", "libs/gen_base64.sh", "libs/get_ecsip.sh",
+                        "libs/meta_listeners.sh", "libs/urlencode.sh", "libs/web_get_lite.sh",
+                        "dns_direct_domains.list", "servers.list"})
                     delta = {name for name in set(a.getnames()) & set(b.getnames())
                              if a.extractfile(name).read() != b.extractfile(name).read()}
                     self.assertEqual(delta, {"libs/get_config.sh", "menu.sh", "libs/set_cron.sh", "libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
@@ -94,15 +98,26 @@ printf '#!/bin/sh\necho validate >>calls\nexit 1\n' >CrashCore
 chmod +x CrashCore
 . ./menu
 direct_preflight() { return 0; }
+pidof() { [ ! -f stopped ]; }
 direct_ready() { [ ! -f offline ]; }
 curl() { cat >/dev/null; cp download "$TMPDIR/direct.lock/download"; }
 cp configs/direct/a/config.yaml download
 cp download config.yaml
 permanent_direct_apply "" ""
 [ ! -f calls ]
-touch offline
+for flag in offline .start_error; do
+    touch "$flag"
+    if permanent_direct_apply "" "" >out; then exit 1; fi
+    grep -q 运行状态未确认 out
+    rm "$flag"
+done
+echo different >config.yaml
+if permanent_direct_apply "" "" >out; then exit 1; fi
+grep -q 运行状态未确认 out
+[ ! -f calls ] && [ ! -e configs/direct/b ] && [ ! -e direct.lock ]
+touch stopped
 if permanent_direct_apply "" ""; then exit 1; fi
-rm offline
+rm stopped
 echo changed >download
 if permanent_direct_apply "" ""; then exit 1; fi
 [ "$(wc -l <calls)" -eq 2 ]

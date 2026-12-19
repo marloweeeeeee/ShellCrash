@@ -24,8 +24,7 @@ panel_overview() (
             mode=$(permanent_panel_control_locked mode) || mode='{}'
             list=$(permanent_direct_nodes groups) || list='{"groups":[],"unavailable":true}' ;;
     esac
-    revision=$(panel_revision) || exit 1
-    printf '%s\n%s\n%s' "$info" "$mode" "$list" | panel_lua overview "$revision"
+    printf '%s\n%s\n%s' "$info" "$mode" "$list" | panel_lua overview
 )
 panel_pin() (
     umask 077

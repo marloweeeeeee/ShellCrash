@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import permanent_build
 
-VERSION = "0.6.0-permanent-preview"
+VERSION = "0.6.1-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js"))
 
@@ -63,7 +63,11 @@ def lean_runtime(files, src):
     for name in list(files):
         if name.startswith(("menus/", "lang/")) and name not in keep:
             del files[name]
-    for name in ("libs/sb_endpoints.sh", "libs/sb_inbounds.sh"):
+    for name in ("libs/sb_endpoints.sh", "libs/sb_inbounds.sh",
+                 "starts/check_core.sh", "starts/core_exchange.sh", "libs/check_cpucore.sh",
+                 "libs/check_dir_avail.sh", "libs/gen_base64.sh", "libs/get_ecsip.sh",
+                 "libs/meta_listeners.sh", "libs/urlencode.sh", "libs/web_get_lite.sh",
+                 "dns_direct_domains.list", "servers.list"):
         del files[name]
     files["menu.sh"] = (src / "managed-menu.sh").read_bytes()
     files["libs/managed-launch.sh"] = (src / "managed-launch.sh").read_bytes()
@@ -96,6 +100,14 @@ def lean_runtime(files, src):
     bf = replace(bf, '. "$CRASHDIR"/starts/check_core.sh\n', '')
     bf = replace(bf, '        check_core || exit 1', '        exit 1')
     bf = replace(bf, '    direct_select boot || exit 1\n    cp', '    cp')
+    # direct_select supplies the YAML path. Load the downloader only for CN IP sets.
+    bf = replace(bf, '. "$CRASHDIR"/libs/check_target.sh\n', '')
+    helpers = ('. "$CRASHDIR"/libs/web_get_bin.sh\n'
+               '. "$CRASHDIR"/libs/compare.sh\n'
+               '. "$CRASHDIR"/starts/check_geo.sh\n')
+    bf = replace(bf, helpers, '')
+    cn = '        . "$CRASHDIR"/starts/check_cnip.sh'
+    bf = replace(bf, cn, ''.join('        ' + line for line in helpers.splitlines(True)) + cn)
     files["starts/bfstart.sh"] = bf.encode()
     af = files["starts/afstart.sh"].decode()
     a = af.index('\t#推送日志')
@@ -173,16 +185,27 @@ def collect_panel_v2(permanent, source=None):
     end = body.index("        *) exit 1 ;;", start)
     body = permanent_build.replace(body, body[start:end], '        measure) measure_node ;;\n')
     body = permanent_build.replace(body, "    query_nodes() {", (src / "measure.sh").read_text() + "    query_nodes() {")
-    # Identical, active and healthy: avoid spawning a second Mihomo to
-    # revalidate bytes already in use. Any discrepancy takes the full path.
+    # Replace both upstream equality paths. A live PID alone cannot prove
+    # that the current profile is serving traffic. Never restart on ambiguity.
+    legacy = '''        if [ -n "$direct_slot" ] && [ "$digest" = "$(sha256sum < "$core_config")" ] &&
+            [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] && pidof CrashCore >/dev/null; then
+            echo "配置未变。"
+            exit 0
+        fi
+'''
+    body = permanent_build.replace(body, legacy, '')
     marker = '    [ -s "$file_tmp" ] && "$core" -t'
     body = permanent_build.replace(body, marker, '''    if [ "$2" != rollback ] && [ -n "$direct_slot" ] &&
-        [ -s "$TMPDIR/crash_start_time" ] && [ ! -e "$CRASHDIR/.start_error" ] &&
-        cmp -s "$file_tmp" "$core_config" && cmp -s "$file_tmp" "$TMPDIR/config.yaml" &&
-        [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] &&
-        direct_preflight "$file_tmp" && direct_ready; then
-        echo "配置未变。"
-        exit 0
+        cmp -s "$file_tmp" "$core_config" &&
+        [ "$(cat "$direct_root/$direct_slot/url")" = "$url" ] && pidof CrashCore >/dev/null; then
+        direct_preflight "$file_tmp" || exit 1
+        if [ -s "$TMPDIR/crash_start_time" ] && [ ! -e "$CRASHDIR/.start_error" ] &&
+            cmp -s "$file_tmp" "$TMPDIR/config.yaml" && direct_ready; then
+            echo "配置未变。"
+            exit 0
+        fi
+        echo "运行状态未确认，已保留现有配置。"
+        exit 1
     fi
 ''' + marker)
     body = permanent_build.replace(body, 'direct_ready && return 0',

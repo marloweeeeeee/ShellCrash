@@ -2,7 +2,7 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.6.0-permanent-preview';
+  const PANEL_VERSION = '0.6.1-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     overview: 12000, info: 4000, pin: 12000, unpin: 12000, status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
@@ -31,6 +31,7 @@
     busy: '路由器正在更新，请稍后重新读取。',
     download: '配置下载失败，请检查现有配置源。',
     validation: '配置校验失败，未确认应用。',
+    unverified: '配置内容相同，但运行状态未确认。已保留现有配置，请检查服务。',
     storage: '配置保存失败，请检查路由器存储。',
     start: '启动或保存失败，请重新读取运行状态。',
     restore: '后端报告未能恢复原服务，请用 SSH 核对。',
@@ -436,18 +437,33 @@
       if (pickerLabels.has(name)) pickerLabels.get(name).textContent = delayText(value);
       updateTime();
     }
+    // One local deadline for the next visible result. No polling or network I/O.
+    let expiryTimer;
     function updateTime() {
-      const stale=n=>Date.now()/1000-(results.get(n)?.time??Infinity)>=1800;
-      for(const g of groups) rows.get(g.name)?.delay.classList.toggle('stale',stale(g.now));
-      if(!picker) return;
-      let latest=0;
-      for(const [n,label] of pickerLabels){
-        label.classList.toggle('stale',stale(n));
-        latest=Math.max(latest,results.get(n)?.time||0);
+      if (expiryTimer != null) (win.clearTimeout || clearTimeout)(expiryTimer);
+      expiryTimer=undefined;
+      if (doc.hidden) return;
+      const now=Date.now();
+      let next=Infinity, latest=0;
+      function mark(label,name) {
+        const time=results.get(name)?.time;
+        const remaining=time ? (time+1800)*1000-now : Infinity;
+        label.classList.toggle('stale',remaining<=0);
+        if (remaining>0 && remaining<=1800000) next=Math.min(next,remaining);
       }
-      set('measured-at',latest?'最近测速 '+new Date(latest*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}):'尚未测速');
+      for(const g of groups) {
+        const row=rows.get(g.name);
+        if(row) mark(row.delay,g.now);
+      }
+      if(picker) {
+        for(const [name,label] of pickerLabels) {
+          mark(label,name);
+          latest=Math.max(latest,results.get(name)?.time||0);
+        }
+        set('measured-at',latest?'最近测速 '+new Date(latest*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}):'尚未测速');
+      }
+      if (next!==Infinity) expiryTimer=win.setTimeout(updateTime,next);
     }
-    win.setInterval?.(updateTime,30000);
     doc.addEventListener('visibilitychange',updateTime);
     function empty(list, text) {
       const item = el('li');
@@ -475,7 +491,6 @@
       set('sync-time', status?.applied ? '应用于 ' + fmtTime(status.applied) : '当前配置应用时间未确认');
       const shown = visibleGroups();
       set('uptime',duration());
-      updateTime();
       rows.clear();
       $('groups').replaceChildren();
       for (const g of shown) {

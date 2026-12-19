@@ -101,6 +101,27 @@ esac
         self.call('boot')
         self.assertEqual(self.call('overview')['pins'],{})
 
+    def test_shared_cache_reads(self):
+        # Exercise actual packaged Lua with five groups sharing seven cold nodes.
+        script = self.root/'libs/dashboard.lua'
+        original = script.read_text()
+        script.write_text("""local real_open=io.open
+io.open=function(path,mode)
+  if path:find("/.ms-",1,true) then io.stderr:write("read-cache\\n") end
+  return real_open(path,mode)
+end
+""" + original)
+        kinds={str(i):"node" for i in range(7)}
+        data=json.dumps({"groups":[{"kinds":kinds} for _ in range(5)]})
+        payload='{"slot":"a","applied_at":10}\n{}\n'+data
+        for cached in (None, 'invalid', '{"revision":"b-10","delay":40,"time":1}'):
+            if cached:
+                (self.root/'configs/.ms-30').write_text(cached)
+            run=subprocess.run(['lua',str(script),'overview','-',str(self.root),'',str(self.root/'tmp')],
+                               input=payload,text=True,capture_output=True,check=True)
+            self.assertEqual(run.stderr.count('read-cache'),7)
+            self.assertEqual(json.loads(run.stdout)['delays'],{})
+
     def test_cache_scope_and_locks(self):
         self.assertEqual(self.call('measure','AI\nLA 1\n'),{'delay':42})
         view=self.call('overview')
