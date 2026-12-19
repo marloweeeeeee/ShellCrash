@@ -62,12 +62,9 @@ cd "$web/.." || deny
 run() { env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh profile "$1" 2>/dev/null; }
 case "$QUERY_STRING" in
     service)
-        out=$(mktemp /tmp/sc-panel.XXXXXX) || reply '503 Service Unavailable' '{"error":"storage"}'
-        flag=/data/shellcrash-be6500/.service-stopped
-        if [ "$desired" = stop ]; then : > "$flag" || reply '503 Service Unavailable' '{"error":"storage"}';
-        else rm -f "$flag"; fi
-        env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh -s "$desired" > "$out" 2>&1
-        rc=$?; rm -f "$out"
+        env -i PATH="$PATH" HOME=/root USER=root /bin/sh /data/shellcrash-be6500/permanent.sh service "$desired" </dev/null >/dev/null 2>&1
+        rc=$?
+        [ "$rc" != 75 ] || reply '409 Conflict' '{"error":"busy"}'
         if [ "$rc" = 0 ]; then
             case "$desired" in
                 start) reply '200 OK' '{"result":"started"}' ;;
@@ -147,6 +144,7 @@ fi
 case "$result" in
     *原服务未能恢复*) error=restore ;;
     *运行状态未确认*) error=unverified ;;
+    *服务已手动停止*) error=stopped ;;
     *已有更新*) error=busy ;;
     *下载失败*|*2\ MiB*) error=download ;;
     *启动或保存失败*) error=start ;;

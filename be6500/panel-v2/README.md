@@ -1,4 +1,4 @@
-# LAOBAI HOME v0.6.1
+# LAOBAI HOME v0.6.5
 
 BE6500 Pro 永久预览，ABI 1。保留原版、三槽配置、现有内核、电视绕过与自愈路径。面板仅用于可信局域网，沿用 192.168.31.1:9998、回环、来源和请求类型限制。无密码，禁止公网暴露。
 
@@ -8,21 +8,27 @@ BE6500 Pro 永久预览，ABI 1。保留原版、三槽配置、现有内核、�
 
 ```sh
 python3 -B be6500/build.py --panel-v2
-(cd dist && sha256sum -c ShellCrash-BE6500Pro-v0.6.1-permanent-preview.tar.gz.sha256)
+(cd dist && sha256sum -c ShellCrash-BE6500Pro-v0.6.5-permanent-preview.tar.gz.sha256)
 sha256sum be6500/permanent.sh be6500/permanent-slots.sh be6500/permanent-selection.lua
 ```
 
-运行包 SHA-256 应为 `63ec148c8d1aed0d1924c26f4f775836f46a99c33587103c11a0f617190459d6`。
+运行包 SHA-256 应为 `74162c06d6a2a6592d163417b4ae6e42f89317f8edbbba336806f8b0f71589c9`。
 
-从 v0.5.0 或 v0.6.0 升级时，包外文件与下表一致即可直接 stage → upgrade，无需替换。若从更早版本升级，Muse 独立审核后，在无更新、无接管操作的维护窗口备份以下三个包外文件，保留属主和权限。先在 /data/shellcrash-be6500 同目录暂存，逐个核对下表，保持 root 私有权限，原子改名替换，最后换管理器。只需 stage → upgrade，不重新 provision，不改 SSH、UCI 或启动入口。
+从 v0.6.4 升级必须更新包外 permanent.sh。提前告知用户升级会短暂中断代理。在原服务运行、没有其他维护操作时，先备份现有管理器，核对下表。将新管理器临时文件放在 /data/shellcrash-be6500 同目录，保留 root 属主和私有权限，校验后原子替换。另两个文件摘要一致就不动。再用新管理器 stage → upgrade，不重新 provision，不改配置、SSH、UCI 和开机入口。旧版 /data/shellcrash-be6500/.service-stopped 不再读取。
 
 | 文件 | SHA-256 |
 |---|---|
 | permanent-selection.lua | 8e0d717501935d724ac1be01c9d7bb837d8190bcd7bc042b818732b011433ae3 |
 | permanent-slots.sh | 71e03d42d41b55da0d887534e5380d22bade9513f742a890f0ad8f53d2c98302 |
-| permanent.sh | 927bba23d454a55a17c2e494ed627d51aa9757e336b1d938174d2d24bcb6270e |
+| permanent.sh | b5648782451b732b14e846d7a16ceccf3f49ceaafa303799b676bb972141aa50 |
 
 如需降级，先用现管理器回退程序包，恢复配套的包外文件。旧版和原版不执行组锁，不应在未核实出口前使用依赖固定出口的应用。
+
+## v0.6.5 服务控制
+
+面板和托管版 menu.sh -s 统一调用 permanent.sh service start|stop|restart。生命周期锁和配置锁按序获取。手动停止确认进程退出后，在本次挂载的 tmpfs 创建 .service-stopped 目录。自愈跳过，配置应用、刷新、恢复暂停。停止期间不能依赖 AI 固定出口保护。启动或路由器重启后重新接管。启动失败会尝试清理未就绪服务，面板保留，需确认实际状态后重试。
+
+离线运行 sh be6500/test-service.sh、sh be6500/test-health.sh、node be6500/panel-v2/test-app.js 和 python3 -B be6500/test_panel_v2_build.py。单独约定维护窗口后再做真机启停验收，暂停依赖固定出口的客户端。检查停止后面板可用、跨一次健康周期仍停服，启动和重启后确认 DNS、代理、原 AI pin 及电视 MAC RETURN 规则位置。勿用真实故障做破坏性测试。
 
 ## 固定出口
 

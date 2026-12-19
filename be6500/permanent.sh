@@ -7,7 +7,7 @@ LC_ALL=C
 export LC_ALL
 fail() { printf 'permanent=refused\nreason=%s\n' "$1" >&2; return 1; }
 usage() {
-    printf '%s\n' 'status | health | marker-clear | provision SNAPSHOT | stage ARCHIVE SHA256 | discard SHA256 | activate SHA256 | install | boot | rollback | upgrade SHA256 | uninstall [--purge]'
+    printf '%s\n' 'status | service start|stop|restart | health | marker-clear | provision SNAPSHOT | stage ARCHIVE SHA256 | discard SHA256 | activate SHA256 | install | boot | rollback | upgrade SHA256 | uninstall [--purge]'
 }
 valid_digest() {
     case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac
@@ -589,6 +589,49 @@ health_event() (
     event="$live/configs/.last-health"
     printf '%s %s %s\n' "$(date +%s)" "$reason" "$1" >"$event.new" && mv -f "$event.new" "$event"
 )
+# run() holds the lifecycle lock. Do not detach the panel or switch releases.
+# Manual stop is scoped to the current tmpfs. Only publish it after exit.
+managed_service() {
+    requested_service=$1
+    owned_direct && read_release && [ "$(active_digest)" = "$chosen" ] &&
+        [ ! -e "$base/.health-stop" ] && regular "$live/start.sh" || return 1
+    [ ! -e "$profile_lock" ] && [ ! -L "$profile_lock" ] || return 75
+    case "$requested_service" in
+        start) core_stopped || return 1 ;;
+        stop|restart) owns_core "$shared/CrashCore.raw" || return 1 ;;
+        *) return 2 ;;
+    esac
+    if [ "$requested_service" != stop ]; then
+        storage bound "$live/configs/direct" || return 1
+    fi
+    acquire_profile || return 1
+    # No second stop on stale start requests. Never stop a foreign core.
+    if [ "$requested_service" != start ]; then
+        owns_core "$shared/CrashCore.raw" && stop_live && core_stopped || return 1
+        rm -f "$runtime/crash_start_time" || return 1
+        if [ "$requested_service" = stop ]; then
+            mkdir "$base/.service-stopped" || return 1
+            return 0
+        fi
+    fi
+    core_stopped || return 1
+    if [ -e "$base/.service-stopped" ]; then
+        rmdir "$base/.service-stopped" || return 1
+    fi
+    # direct_start waits for this launch's afstart marker. managed_start
+    # also verifies the controller, listeners, tunnel and providers.
+    if with_env managed_start >/dev/null 2>&1 && owns_core "$shared/CrashCore.raw" &&
+        apply_tv_bypass && [ "$(with_env health_probe)" = ok ]; then
+        return 0
+    fi
+    # Keep the panel reachable for retry. Do not leave a half-ready core
+    # forwarding traffic without a verified TV bypass.
+    if owns_core "$shared/CrashCore.raw" || core_stopped; then
+        stop_live && core_stopped && rm -f "$runtime/crash_start_time" || return 1
+    fi
+    return 1
+}
+
 health_tick() {
     [ ! -e "$base/.service-stopped" ] || return 0
     [ ! -e "$base/.health-stop" ] && [ ! -d "$profile_lock" ] && [ -s "$runtime/crash_start_time" ] &&
@@ -645,6 +688,9 @@ health_tick() {
 run() {
     action=${1:-}
     case "$action" in
+        service)
+            [ "$#" = 2 ] || return 2
+            case "$2" in start|stop|restart) ;; *) return 2 ;; esac ;;
         provision|activate|upgrade|discard) [ "$#" = 2 ] || { usage; return 2; } ;;
         stage) [ "$#" = 3 ] || { usage; return 2; } ;;
         uninstall)
@@ -671,12 +717,13 @@ run() {
     [ "$(readlink -f "$0")" = "$home/permanent.sh" ] && private_dir "$home" &&
         canonical_dir "$live" && one_mount /tmp '' tmpfs || { fail unverified_installation_paths; return 1; }
     if [ "$action" = status ]; then show_status; return; fi
-    mkdir "$lifecycle_lock" 2>/dev/null || { fail lifecycle_busy; return 1; }
+    mkdir "$lifecycle_lock" 2>/dev/null || { [ "$action" != service ] || return 75; fail lifecycle_busy; return 1; }
     life_inode=$(inode "$lifecycle_lock") || return 1
     trap release_locks EXIT
     trap interrupt_transition HUP INT TERM
     load_trial || { fail reviewed_trial_library_unavailable; return 1; }
     case "$action" in
+        service) managed_service "$2" ;;
         health) health_tick ;;
         provision)
             case "$2" in /tmp/*|"$state/snapshot") ;; *) return 1 ;; esac

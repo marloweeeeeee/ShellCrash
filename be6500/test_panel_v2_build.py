@@ -29,7 +29,7 @@ class PanelV2Build(unittest.TestCase):
                                  "82173bed1a92542b484e796961aa4255f34b7dd8bea216663843ae5c39046701")
                 with tarfile.open(old, "r:gz") as a, tarfile.open(new, "r:gz") as b:
                     self.assertEqual(set(b.getnames()) - set(a.getnames()),
-                                     {"libs/dashboard.lua", "libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh", "libs/managed-launch.sh"})
+                                     {"web/icon.png", "libs/dashboard.lua", "libs/panel-v2-control.lua", "libs/panel-v2-core-check.lua", "libs/net-tune.sh", "libs/managed-launch.sh"})
                     retired = {n for n in a.getnames() if n.startswith(("menus/", "lang/")) and
                                n not in {"menus/6_core_config.sh", "menus/task_cmd.sh", "lang/chs/task_cmd.lang"}}
                     self.assertEqual(set(a.getnames()) - set(b.getnames()), retired | {
@@ -59,7 +59,11 @@ class PanelV2Build(unittest.TestCase):
                     self.assertGreater(panel_v2_build.static_mtime(), 0)
                     for name in panel_v2_build.STATIC_WEB:
                         self.assertEqual(b.getmember(name).mtime, panel_v2_build.static_mtime())
-                        self.assertEqual(a.getmember(name).mtime, 0)
+                        if name == "web/icon.png":
+                            self.assertIn(b'href="icon.png"',page)
+                            self.assertTrue(b.extractfile(name).read().startswith(b'\x89PNG\r\n\x1a\n'))
+                        else:
+                            self.assertEqual(a.getmember(name).mtime, 0)
                     self.assertIn(b"0.0.0.0:9998", b.extractfile("panel.sh").read())
                     self.assertEqual(b.getmember("web/cgi-bin/profile").mode, 0o755)
                     cgi = b.extractfile("web/cgi-bin/profile").read()

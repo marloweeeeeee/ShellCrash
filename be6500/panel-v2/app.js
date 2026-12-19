@@ -2,12 +2,12 @@
 
 /* LAOBAI HOME v2. No embedded controller URL, secret, or subscription. */
 (function (root) {
-  const PANEL_VERSION = '0.6.4-permanent-preview';
+  const PANEL_VERSION = '0.6.5-permanent-preview';
   const endpoint = '/cgi-bin/profile?';
   const routes = Object.freeze({
     overview: 12000, info: 4000, pin: 12000, unpin: 12000, status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
     'core-check': 15000, rules: 10000, 'update-rules': 100000,
-    select: 12000, measure: 22000, refresh: 400000, rollback: 400000, apply: 400000, service: 120000
+    select: 12000, measure: 22000, refresh: 400000, rollback: 400000, apply: 400000, service: 400000
   });
   const labels = Object.freeze({ rule: '分流', direct: '直连', global: '全局' });
   const choiceKinds = new Set(['node', 'group', 'action', 'unknown']);
@@ -28,6 +28,7 @@
     invalid: '面板接口拒绝了请求。',
     nodes: '控制器未能确认此节点操作。',
     status: '暂时读不到运行状态。',
+    stopped: '请先启动代理服务，再更新配置。',
     busy: '路由器正在更新，请稍后重新读取。',
     download: '配置下载失败，请检查现有配置源。',
     validation: '配置校验失败，未确认应用。',
@@ -492,7 +493,7 @@
     }
     function render() {
       $('run-state').setAttribute('data-live',String(status?.running === true));
-      set('run-state', status ? (status.running ? '运行正常' : '内核未运行') : '运行状态未确认');
+      set('run-state', status ? (status.running ? (groupReady ? '运行中' : '状态待确认') : '内核未运行') : '运行状态未确认');
       $('actual-mode').textContent = currentMode ? labels[currentMode] : '模式未知';
       $('mode-hint').textContent = modeWritable ? '' :
         (currentMode ? '当前接口不支持在面板切换模式。' : '当前接口未报告运行模式，不能在面板切换。');
@@ -552,19 +553,19 @@
       }
       for (const b of actions) {
         switch (b.dataset.action) {
-          case 'sync': b.disabled = busy || !status?.slot; break;
-          case 'rollback': b.disabled = busy || status?.rollback !== true; break;
+          case 'sync': b.disabled = busy || !status?.running || !status.slot; break;
+          case 'rollback': b.disabled = busy || !status?.running || status?.rollback !== true; break;
           case 'rules': b.disabled = busy || status?.running !== true; break;
           case 'core': b.disabled = busy; break;
-          case 'svc-start': b.disabled = busy || status?.running === true; break;
+          case 'svc-start': b.disabled = busy || status?.running !== false; break;
           case 'svc-restart':
           case 'svc-stop': b.disabled = busy || status?.running !== true; break;
         }
       }
       for (const b of tabs) b.disabled=busy;
       if ($('reload')) $('reload').disabled = busy;
-      if ($('subscription-url')) $('subscription-url').disabled = busy || !status;
-      if ($('subscription-apply')) $('subscription-apply').disabled = busy || !status;
+      if ($('subscription-url')) $('subscription-url').disabled = busy || !status?.running;
+      if ($('subscription-apply')) $('subscription-apply').disabled = busy || !status?.running;
     }
     function navigate(to) {
       if (!['overview','manage'].includes(to)) return;
@@ -911,21 +912,18 @@
     }
     function serviceAction(action) {
       const titles = {start:'正在启动服务…',stop:'正在停止服务…',restart:'正在重启服务…'};
-      const done = {started:'服务已启动。',stopped:'服务已停止，全屋直连。',restarted:'服务已重启。'};
+      const done = {started:'服务已启动。',stopped:'代理服务已停止。',restarted:'服务已重启。'};
       return task(titles[action], async () => {
         generation++;
         let result = null, rejected = null;
         try { result = await api('service', action); } catch (err) { rejected = err; }
         results.clear();
         const wantRunning = action !== 'stop';
-        let issue = await reload();
-        for (let i = 0; i < 8 && status?.running !== wantRunning; i++) {
-          await new Promise(r => setTimeout(r, 1000));
-          issue = await reload();
-        }
-        if (tab==='manage') loadInfo();
+        const issue = await reload();
+        if (tab==='manage' && !issue) loadInfo();
         if (rejected) note((errors[rejected.code] || errors.failed) + (issue ? ' 当前状态也未确认。' : ''), true);
-        else if (status?.running !== wantRunning) note('操作已执行，但状态未确认，请稍后刷新。', true);
+        else if (issue || status?.running !== wantRunning || result !== (action==='stop'?'stopped':action+'ed') || (wantRunning && !groupReady))
+          note('服务状态未确认，请稍后刷新。', true);
         else note(done[result]);
       });
     }
@@ -937,7 +935,7 @@
         case 'sync': syncOrRollback('refresh'); break;
         case 'rollback': confirm('恢复上一版？','会恢复已保存的上一版配置和对应链接。','确认恢复',() => syncOrRollback('rollback')); break;
         case 'svc-start': serviceAction('start'); break;
-        case 'svc-stop': confirm('停止代理服务？','全屋将恢复直连，面板仍可打开。','确认停止',() => serviceAction('stop')); break;
+        case 'svc-stop': confirm('停止代理服务？','停止后固定出口保护将暂停。重启路由器会重新接管。','确认停止',() => serviceAction('stop')); break;
         case 'svc-restart': confirm('重启代理服务？','代理会断开几秒后恢复。','确认重启',() => serviceAction('restart')); break;
       }
     };

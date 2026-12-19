@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import permanent_build
 
-VERSION = "0.6.4-permanent-preview"
+VERSION = "0.6.5-permanent-preview"
 NAME = f"ShellCrash-BE6500Pro-v{VERSION}.tar.gz"
 STATIC_WEB = frozenset(("web/index.html", "web/style.css", "web/app.js", "web/icon.png"))
 
@@ -209,6 +209,12 @@ def collect_panel_v2(permanent, source=None):
             [ "$CRASHDIR/configs/direct" -ef /data/userdisk/shellcrash-be6500/state/direct ] || exit 1 ;;
         *) permanent_slots bound "$CRASHDIR/configs/direct" || exit 1 ;;
     esac''')
+    # A profile update restarts the core. Respect explicit stop under the same lock.
+    body = permanent_build.replace(body, 'permanent_direct_apply() (', """permanent_direct_apply() (
+    if [ -d /tmp/ShellCrash-be6500-permanent/.service-stopped ]; then
+        echo "服务已手动停止，请先启动。"
+        exit 1
+    fi""")
     # nodes.lua emits one escaped path and one compact JSON line.
     body = permanent_build.replace(body, r"""            path=$(printf '%s\n' "$pair" | head -n 1)
             body=$(printf '%s\n' "$pair" | tail -n 1)""", """            lf='

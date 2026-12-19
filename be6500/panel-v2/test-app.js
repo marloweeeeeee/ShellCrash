@@ -192,7 +192,7 @@ function fakePage() {
   const lists={};
   for (const [kind,keys] of Object.entries({
     mode:['direct','rule','global'], tab:['overview','manage'],
-    action:['rules','sync','rollback','core','status']
+    action:['svc-start','svc-stop','svc-restart','rules','sync','rollback','core','status']
   })) lists['[data-'+kind+']']=keys.map(v=>{ const e=new El('button');e.dataset[kind]=v;return e; });
   const doc = {
     addEventListener(){}, body: new El('body'), documentElement: new El('html'), meta: new El('meta'),
@@ -206,7 +206,7 @@ function fakePage() {
 const flush=async()=>{await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
 
 async function startup() {
-  assert.equal(PANEL_VERSION,'0.6.4-permanent-preview');
+  assert.equal(PANEL_VERSION,'0.6.5-permanent-preview');
   for (const issue of ['stale-html','missing-meta','missing-control','no-fetch','embedded']) {
     const { doc, ids } = fakePage();
     let requests = 0, refreshes = 0;
@@ -273,7 +273,7 @@ async function startup() {
   assert.equal(ids['actual-mode'].textContent,'模式未知');
   resolveLate(json({...status,running:false}));
   await flush();
-  assert.equal(ids['run-state'].textContent,'运行正常','late timed-out result is ignored');
+  assert.equal(ids['run-state'].textContent,'运行中','late timed-out result is ignored');
   assert.deepEqual(calls,Array(4).fill(['overview','']));
 }
 
@@ -281,12 +281,16 @@ async function ui() {
   const { doc, ids, lists } = fakePage();
   const calls=[], probes=new Map();
   const state=structuredClone(groups), pins={};
-  let refuse=false;
+  let running=true, refuse=false;
   let mode='rule', supported=false;
   const win={scrollTo:(x,y)=>{win.scrollX=x;win.scrollY=y;},setTimeout:()=>0,fetch:async (url,opts) => {
     const op=url.split('?')[1];
     calls.push([op,opts.body]);
-    if(op==='overview')return json({status:{...status,mode:supported?mode:null,uptime:7200},groups:state,pins,delays:{'专线':{delay:62,time:1756000000}}});
+    if(op==='overview')return json({status:{...status,running,mode:supported?mode:null,uptime:7200},groups:state,pins,delays:{'专线':{delay:62,time:1756000000}}});
+    if(op==='service'){
+      running=opts.body!=='stop\n';
+      return json({result:running?'started':'stopped'});
+    }
     if(op==='info')return json({rss:40960});
     if(op==='pin'||op==='unpin') {
       const [group,node]=opts.body.split('\n');
@@ -330,7 +334,7 @@ async function ui() {
   ids.theme.click();media.change();
   assert.equal(prefs.get('laobai-theme'),'dark');
   assert.equal(doc.documentElement.dataset.theme,'dark');
-  assert.equal(ids['run-state'].textContent,'运行正常');
+  assert.equal(ids['run-state'].textContent,'运行中');
   assert.equal(ids['actual-mode'].textContent,'模式未知');
   assert.ok(lists['[data-mode]'].every(b=>b.disabled));
   assert.equal(calls.some(x=>['rules','update-rules','core-version','core-check'].includes(x[0])),false,
@@ -513,6 +517,19 @@ async function ui() {
   global.click();
   await flush();
   assert.deepEqual(calls.slice(-1),[['set-mode','global\n']]);
+  const action=id=>lists['[data-action]'].find(b=>b.dataset.action===id);
+  assert.ok(action('svc-start').disabled);
+  action('svc-stop').click();
+  assert.ok(ids.dialog.open);
+  assert.ok(!calls.some(x=>x[0]==='service'));
+  ids['sheet-actions'].children[1].click();await flush();
+  assert.equal(running,false);
+  assert.ok(action('sync').disabled && action('svc-restart').disabled && action('svc-stop').disabled);
+  assert.equal(action('svc-start').disabled,false);
+  action('svc-start').click();await flush();
+  assert.equal(running,true);
+  assert.ok(action('svc-start').disabled);
+  assert.deepEqual(calls.filter(x=>x[0]==='service'),[['service','stop\n'],['service','start\n']]);
   assert.equal(ids['actual-mode'].textContent,'全局');
 }
 

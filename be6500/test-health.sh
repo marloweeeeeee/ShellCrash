@@ -44,6 +44,10 @@ with_env() {
 }
 tick() { clock=$((clock+180)); signal=$1; health_tick; }
 clock=0 works=yes
+mkdir "$base/.service-stopped"
+tick controller
+[ ! -e "$base/.health" ]
+rmdir "$base/.service-stopped"
 tick ok; tick controller; tick controller; tick ok
 tick dns; tick dns; tick controller
 health_tick

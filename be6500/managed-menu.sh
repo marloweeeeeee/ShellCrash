@@ -6,7 +6,11 @@ CFG_PATH=$CRASHDIR/configs/ShellCrash.cfg
 case "${1:-}" in
     -s)
         case "${2:-}" in
-            start|stop|restart) exec "$CRASHDIR/start.sh" "$2" ;;
+            start|stop|restart)
+                if [ -f "$CRASHDIR/.permanent-managed" ]; then
+                    exec /bin/sh /data/shellcrash-be6500/permanent.sh service "$2"
+                fi
+                exec "$CRASHDIR/start.sh" "$2" ;;
             *) exit 2 ;;
         esac ;;
     -h|--help)
