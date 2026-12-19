@@ -7,7 +7,7 @@
   const routes = Object.freeze({
     overview: 12000, info: 4000, pin: 12000, unpin: 12000, status: 10000, groups: 10000, mode: 10000, 'set-mode': 15000, 'core-version': 10000,
     'core-check': 15000, rules: 10000, 'update-rules': 100000,
-    select: 12000, measure: 22000, refresh: 400000, rollback: 400000, apply: 400000
+    select: 12000, measure: 22000, refresh: 400000, rollback: 400000, apply: 400000, service: 120000
   });
   const labels = Object.freeze({ rule: '分流', direct: '直连', global: '全局' });
   const choiceKinds = new Set(['node', 'group', 'action', 'unknown']);
@@ -64,6 +64,10 @@
     }
     if (op === 'set-mode') {
       if (!modeName(item)) throw fail('invalid');
+      return item + '\n';
+    }
+    if (op === 'service') {
+      if (!['start','stop','restart'].includes(item)) throw fail('invalid');
       return item + '\n';
     }
     if (op === 'apply') {
@@ -170,6 +174,9 @@
         return data.delay;
       case 'select':
         if (!['selected','selected_not_saved'].includes(data.result)) throw fail('malformed');
+        return data.result;
+      case 'service':
+        if (!['started','stopped','restarted'].includes(data.result)) throw fail('malformed');
         return data.result;
       case 'refresh':
       case 'rollback':
@@ -899,6 +906,20 @@
         }
       });
     }
+    function serviceAction(action) {
+      const titles = {start:'正在启动服务…',stop:'正在停止服务…',restart:'正在重启服务…'};
+      const done = {started:'服务已启动。',stopped:'服务已停止，全屋直连。',restarted:'服务已重启。'};
+      return task(titles[action], async () => {
+        generation++;
+        let result = null, rejected = null;
+        try { result = await api('service', action); } catch (err) { rejected = err; }
+        results.clear();
+        const issue = await reload();
+        if (tab==='manage' && !issue) loadInfo();
+        if (rejected) note((errors[rejected.code] || errors.failed) + (issue ? ' 当前状态也未确认。' : ''), true);
+        else note(done[result] + (issue ? ' 本次没有读回全部状态。' : ''), Boolean(issue));
+      });
+    }
     for (const b of actions) b.onclick = () => {
       if (busy || b.disabled) return;
       switch (b.dataset.action) {
@@ -906,6 +927,9 @@
         case 'rules': showRules(); break;
         case 'sync': syncOrRollback('refresh'); break;
         case 'rollback': confirm('恢复上一版？','会恢复已保存的上一版配置和对应链接。','确认恢复',() => syncOrRollback('rollback')); break;
+        case 'svc-start': serviceAction('start'); break;
+        case 'svc-stop': confirm('停止代理服务？','全屋将恢复直连，面板仍可打开。','确认停止',() => serviceAction('stop')); break;
+        case 'svc-restart': confirm('重启代理服务？','代理会断开几秒后恢复。','确认重启',() => serviceAction('restart')); break;
       }
     };
     if ($('subscription-url') && $('subscription-apply')) {

@@ -23,6 +23,12 @@ case "$QUERY_STRING" in
         [ -n "$group" ] && [ -n "$node" ] || bad
         [ "$(printf '%s\n%s\n' "$group" "$node" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad ;;
     overview|info|groups|status|refresh|rollback|mode|core-version|core-check|rules|update-rules) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
+    service)
+        IFS= read -r desired || bad
+        case "$desired" in start|stop|restart) ;; *) bad ;; esac
+        [ "$(printf '%s\n' "$desired" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad
+        extra=''
+        if IFS= read -r extra || [ -n "$extra" ]; then bad; fi ;;
     set-mode)
         IFS= read -r desired || bad
         case "$desired" in rule|direct|global) ;; *) bad ;; esac
@@ -55,6 +61,18 @@ cd "$web/.." || deny
 # Discard request headers before starting service scripts. Never return raw output.
 run() { env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh profile "$1" 2>/dev/null; }
 case "$QUERY_STRING" in
+    service)
+        out=$(mktemp /tmp/sc-panel.XXXXXX) || reply '503 Service Unavailable' '{"error":"storage"}'
+        env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh -s "$desired" > "$out" 2>&1
+        rc=$?; rm -f "$out"
+        if [ "$rc" = 0 ]; then
+            case "$desired" in
+                start) reply '200 OK' '{"result":"started"}' ;;
+                stop) reply '200 OK' '{"result":"stopped"}' ;;
+                restart) reply '200 OK' '{"result":"restarted"}' ;;
+            esac
+        fi
+        reply '503 Service Unavailable' '{"error":"failed"}' ;;
     mode|set-mode)
         if [ "$QUERY_STRING" = set-mode ]; then
             result=$(printf '%s\n' "$desired" | run set-mode) ||
