@@ -10,7 +10,7 @@ for test in test-dashboard.py test-local.py test-permanent-selection.py panel-v2
 do
     python3 -B "$test"
 done
-for test in test-health.sh test-service.sh test-hot-selection.sh test-permanent-slots.sh
+for test in test-compressed-core.sh test-health.sh test-service.sh test-hot-selection.sh test-permanent-slots.sh
 do
     busybox ash "$test"
 done

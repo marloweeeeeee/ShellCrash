@@ -25,10 +25,27 @@ one_mount() {
 }
 no_mount() { awk -v p="$1" '$2==p {n++} END {exit n!=0}' /proc/mounts; }
 no_foreign_below_live() {
-    awk -v p="$live" -v owned="$live/configs/direct" '
-        index($2,p "/")==1 && $2!=owned {bad=1}
-        END {exit bad}
-    ' /proc/mounts
+    # The stock core bind stays below the app mount while managed is active.
+    awk -v p="$live" -v volume="${live%/*}" '
+        $5=="/tmp" {ram=$3}
+        $5==volume {parent=$1}
+        $5==p "/CrashCore.raw" {
+            cores++; device=$3; source=$4; owner=$2
+            next
+        }
+        index($5,p "/")==1 && $5!=p "/configs/direct" {bad=1}
+        END {
+            if (cores && (cores!=1 || device!=ram || owner!=parent ||
+                source!="/sc-maint/CrashCore.raw")) bad=1
+            exit bad
+        }
+    ' /proc/self/mountinfo
+}
+prepare_stock_core() {
+    [ -s "$live/CrashCore.raw" ] && return 0
+    [ -s "$live/mihomo.xz" ] && regular "$home/prepare-core.sh" &&
+        sh "$home/prepare-core.sh" && [ -s "$live/CrashCore.raw" ] &&
+        [ -x "$live/CrashCore.raw" ]
 }
 owned_stage() {
     one_mount "$base" sc-trial tmpfs && regular "$base/.permanent-owner-v1" && regular "$trial/.trial" &&
@@ -366,7 +383,7 @@ verify_stock() {
 }
 start_stock() {
     no_mount "$live" && no_mount "$live/configs/direct" && core_stopped || return 1
-    restore >/dev/null 2>&1 && verify_stock || return 1
+    prepare_stock_core && restore >/dev/null 2>&1 && verify_stock || return 1
 }
 return_stock_if_needed() {
     if owned_app; then
@@ -398,7 +415,7 @@ start_candidate() {
         archive_check "$file" "$digest" && discard_inactive || return 1
     # A failed first migration must not leak a candidate into an ABI 1 retry.
     if [ "$profile_ours" = yes ]; then rm -f "$profile_lock/pending" || return 1; fi
-    prepare "$file" >/dev/null || return 1
+    prepare_stock_core && prepare "$file" >/dev/null || return 1
     prepared_inode=$(inode "$base") || return 1
     if ! printf '%s\n' "$digest" >"$base/.permanent-owner-v1"; then
         # This invocation just created the tmpfs; do not dismantle an

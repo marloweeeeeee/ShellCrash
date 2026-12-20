@@ -4,6 +4,26 @@
 
 只读诊断并做好受保护的异机备份。确认底层空间、加密卷和启动链恢复正常后，另约维护窗口。先核对 /data/auto_start.sh 的真实路径、原版启动项、计划任务、防火墙重载脚本和用户任务。清理历史设备绕过调用，保留 SSH 和托管入口。核对原版、旧槽和 local9 配置有无遗留直连规则。新版不改写用户配置。勿整份还原历史启动脚本。
 
+## 压缩内核机型
+
+保留 /data/shellcrash_init.sh、/data/shellcrash-be6500/prepare-core.sh 和原版 start.sh 中的解压入口。原版目录中的 mihomo.xz 是持久副本，CrashCore.raw 是开机绑定目标。托管运行时原版目录被遮挡，不能通过当前可见目录判断压缩包是否存在。
+
+升级和回退共用适配后的 permanent.sh。首次切换时如果原版占位文件为空，管理器会在原版目录可见后调用现有解压脚本。冷启动后核对 /proc/self/mountinfo 中原版内核来自 /tmp 卷的 /sc-maint/CrashCore.raw，托管进程使用 shared/CrashCore.raw。若还有其他临时子挂载，先结束对应的维护会话并解除其临时挂载。
+
+### 启动链与恢复
+
+已使用压缩内核的设备可从仓库 be6500/prepare-core.sh 恢复同名脚本到 /data/shellcrash-be6500/，属主 root、权限 600。该文件独立于管理包。普通裸内核安装沿用原有启动方式。
+
+在 /data/shellcrash_init.sh 的 auto_start 函数开头调用 `/bin/sh /data/shellcrash-be6500/prepare-core.sh || return 1`，在原版 ShellCrash/start.sh 的 start 分支开头调用 `/bin/sh /data/shellcrash-be6500/prepare-core.sh || exit 1`。两个入口都要先于内核检查。保留 /data/auto_start.sh 中的托管 boot 调用。
+
+若重启后原版运行且显示 candidate_failed_stock_verified，核实原版代理健康、内核挂载来源、托管包与配置备份。按下文步骤 3 更新管理器，按步骤 4 暂存运行包。状态为 stock_path_visible 时使用 `sh permanent.sh activate "$SHA"` 接管，成功后核实 managed 和开机入口。upgrade 仅适用于已托管的实例。
+
+### 存储异常
+
+/data/other_vol 容纳加密卷文件及原版程序，/data/other 是卷内的 ext4。分别检查两个挂载点的空间和读写状态。若出现日志中止或只读挂载，暂停升级，先将卷镜像、原版程序、托管配置和启动脚本备份到另一台设备。保留本地登录通道。
+
+确认外层有足够空间后，在维护窗口停止占用该卷的中枢和 Docker 等服务，卸载子挂载与故障卷。核实映射设备已离线后执行 `e2fsck -fp /dev/mapper/other_enc`。若有未修复错误，保持离线并根据备份处理。用 `e2fsck -fn /dev/mapper/other_enc` 确认通过后再按原参数挂载，恢复服务并复查内核日志。
+
 ## 从托管的 v0.9.1 或 v0.9.2 升级
 
 核实当前 managed 状态、选中摘要和异机备份。通知用户代理将短暂中断。按下文第 3 步核验 ABI 3 管理包，替换 permanent.sh，配套文件一致则不重复写入。执行第 4 步 stage → upgrade，不重新初始化或迁移。仅换运行包无法移除旧钩子，降级运行包仍须保留新管理器。旧运行包可能重新限制配置上传，旧配置可能恢复直连，回退前先核对。
@@ -22,7 +42,7 @@
 
 ## 升级
 
-1. Muse 复核提交、Actions 日志和产物。在电脑上执行 sha256sum -c SHA256SUMS，对照 manifest.json。备份管理器、当前运行包、摘要和 state 到受保护的位置，旧配置和令牌不可发到仓库或聊天。确认 v0.8 managed 正常、未停服、存储风险已解除。告知用户升级会短暂中断代理。
+1. 复核提交、Actions 日志和产物。在电脑上执行 sha256sum -c SHA256SUMS，对照 manifest.json。备份管理器、当前运行包、摘要和 state 到受保护的位置，旧配置和令牌不可发到仓库或聊天。确认 v0.8 managed 正常、未停服、存储风险已解除。告知用户升级会短暂中断代理。
 2. 用 /tmp 中已核验的包，不写 /data/other 或 other_vol。先离线检查旧数据。仅在私有临时目录解出新版运行包的 libs/local.lua，以下命令在该目录单独子 shell 执行。若失败就停止，不能以删除 profiles 或清空旧目录解决。
 
 ```sh
@@ -56,4 +76,4 @@ cmp -s "$d/out" /tmp/ShellCrash/config.yaml
 - 下载模板后修改，保留两个占位符（若未设置密钥则无密钥占位符）。只接收不超过 256 KiB 的 UTF-8 分块 YAML。可改分组、分流、DNS、嗅探、日志等级、tcp-concurrent、unified-delay、geodata-mode、受限 HTTP 规则提供器。规则文件用 ./ruleset/ 下的单层文件名与 HTTPS 地址。保留必要嗅探排除域名和 DNS 监听。勿在注释或规则链接里放凭据。
 - 上传模板和更换 HTTPS 订阅地址会短时重启，候选健康后才替换相应文件。手动刷新只调用 Mihomo 的 fleet PUT，不重启、不预下载，不因锁定节点消失而阻断更新。节点消失后允许重新选择，操作会先解除失效锁，不承诺出口恒定。
 - 高级设置中的恢复原版会关闭面板并撤销开机接管，保留数据。删除配置需先停服，验证原版后才删除 local9 正式模板，保留订阅、控制器信息与旧版数据。202 仅表示已提交任务。成功删除后原地址提供临时上传页，最多十分钟，使用 RAM 内旧模板检查新文件，超时退出。重新接管成功后核对开机标记。不要在正式验收中无备份试删。
-- 若入口超时、断电或接管失败，维持原版。Muse 通过 SSH 核实原版健康、无挂载冲突和维护任务，用备份的相同模板恢复 state/local9/config.yaml（同目录临时文件，root 600，校验后改名），保留 private.json 与 subscription.url。再用已核验摘要执行 sh permanent.sh activate "$SHA" 和 sh permanent.sh install。缺失模板备份时优先恢复 v0.8 旧包与旧状态。
+- 若入口超时、断电或接管失败，维持原版。通过 SSH 核实原版健康、无挂载冲突和维护任务，用备份的相同模板恢复 state/local9/config.yaml（同目录临时文件，root 600，校验后改名），保留 private.json 与 subscription.url。再用已核验摘要执行 sh permanent.sh activate "$SHA" 和 sh permanent.sh install。缺失模板备份时优先恢复 v0.8 旧包与旧状态。
