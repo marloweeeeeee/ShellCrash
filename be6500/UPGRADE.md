@@ -1,26 +1,41 @@
-# BE6500 Pro 托管版升级
+# BE6500 Pro v0.9.0 升级与恢复
 
-仅针对已完成定制版永久托管的原厂固件设备，管理器支持 ABI 1 和 2，v0.8 运行包要求 ABI 2 管理器、原版 ShellCrash 保底、/data/other_vol/ShellCrash、/data/userdisk 和原开机链。面板无密码，仅限可信 192.168.31.0/24，路由器 192.168.31.1，端口 9998。管理器强制依赖本机已有的 root 所有的 `/data/other/tv-bypass.sh`，缺失会导致接管或恢复校验失败，不要用空脚本绕过。禁止公网暴露。同型号首次安装、不同固件或布局请勿直接执行。包内没有内核、个人配置或密钥。
+只适用于本机已永久托管的 v0.8.0。初装、v0.7 直接升级、其他固件或磁盘布局均未覆盖。面板免密，允许 192.168.31.0/24 和回环访问。该网段内任一设备都能改配置或恢复原版，禁止公网映射。主面板和临时恢复页都使用 9998。
 
-1. 独立审核标签对应提交和构建记录。在电脑上核验发布来源并在附件目录执行 `sha256sum -c SHA256SUMS`。核对 manifest.json 和管理脚本差异。保留旧运行包、摘要和管理器备份。
-2. 提前通知代理会中断几秒。确认服务正在托管且无并行维护。只向 /tmp 传送已核对的包，再次验摘要。管理包先解到临时目录。仅在需要时逐个原子替换 /data/shellcrash-be6500 下变化的管理文件，保持 root 私有权限。不要运行 trial.sh，不重新 provision，不写 /data/other。
-3. 在 /data/shellcrash-be6500 执行 `sh permanent.sh status`。三槽满时只 discard 已退役包，保留当前与回退。用已核验的运行包摘要执行 `sh permanent.sh stage /tmp/runtime.tar.gz "$SHA"`，成功后执行 `sh permanent.sh upgrade "$SHA"`。SHA 须事先设为 runtime.tar.gz 的完整 SHA-256。
-4. 核对 managed、面板提交、配置与选择、AI 固定出口、电视绕过、自愈和代理连通。失败先查 status，若已自动恢复则停止。仍托管时可用 upgrade 加上保留的旧摘要退回旧程序，再恢复配套管理器。紧急执行 `sh permanent.sh rollback` 会回到原版并移除接管入口。原版不保证组锁，核实出口前暂停依赖固定出口的应用。
+## 升级
 
-## 0.7 → 0.8 特别步骤
-
-- 本次必须先备份并替换 permanent.sh 和 permanent-slots.sh，按清单核对其余文件。旧管理器无法安全启动 ABI 2。不要清空 state/direct。新版从旧 active 对应的 config.yaml 提取受保护基线和控制器密钥，后续启动仍依赖这个文件。降级只读取旧数据，不能同步新版配置改动。
-- 升级前在路由器私有 tmpfs 目录做离线预检。将新版运行包的 libs/local.lua 解出，OLD 指向旧 active 的 config.yaml，执行下列命令。任何一步失败均暂停升级。不发送文件内容或订阅地址。另确认当前 controller 可读 fleet，返回 name 为 fleet 且 proxies 非空。
+1. Muse 复核提交、Actions 日志和产物。在电脑上执行 sha256sum -c SHA256SUMS，对照 manifest.json。备份管理器、当前运行包、摘要和 state 到受保护的位置，旧配置和令牌不可发到仓库或聊天。确认 v0.8 managed 正常、未停服、电视绕过脚本有效。告知用户升级会短暂中断代理。
+2. 用 /tmp 中已核验的包，不写 /data/other 或 other_vol。先离线检查旧数据。仅在私有临时目录解出新版运行包的 libs/local.lua，以下命令在该目录单独子 shell 执行。若失败就停止，不能以删除 profiles 或清空旧目录解决。
 
 ```sh
+(
+set -eu
 umask 077
-d=$(mktemp -d /tmp/sc-check.XXXXXX) || exit 1
-trap 'rm -rf "$d"' EXIT
-lua libs/local.lua split "$OLD" "$d/template" "$d/url" &&
-lua libs/local.lua render "$OLD" "$d/template" "$d/url" "$d/out" &&
-cmp -s "$OLD" "$d/out" || exit 1
+s=/data/userdisk/shellcrash-be6500/state
+d=$(mktemp -d /tmp/sc-check.XXXXXX)
+trap 'rm -f "$d/url" "$d/meta" "$d/out"; rmdir "$d"' EXIT
+IFS= read -r i <"$s/direct/active"
+IFS= read -r j <"$s/profiles/active"
+case "$i:$j" in [abc]:[ab]) ;; *) exit 1;; esac
+old=$s/direct/$i/config.yaml
+lua libs/local.lua split "$old" "$d/url"
+hash=$(sha256sum <"$d/url")
+lua libs/local.lua migrate "$old" "$d/meta" "${hash%% *}"
+hash=$(sha256sum <"$s/profiles/$j.url")
+lua libs/local.lua render "$s/profiles/$j.yaml" "$s/profiles/$j.yaml" "$s/profiles/$j.url" "$d/out" "${hash%% *}" "$d/meta"
+cmp -s "$d/out" /tmp/ShellCrash/config.yaml
+)
 ```
 
-- 仅支持单个 HTTP 类型 fleet、HTTPS 直链、普通分块 YAML。用面板下载模板后编辑，保留占位符。允许修改 rules、proxy-groups、sniffer、dns，保留电视直连及其前序规则、嗅探排除域名和 DNS 监听。其余段保持原样。下载会拒绝部分带凭据配置，请勿在注释中存放秘密。
-- 模板和地址分开保存于 state/profiles。上传或换地址需服务运行，可能短时断网，验证后才发布索引。失败检查原服务和锁定出口。无手动配置回退，不能删除唯一有效配置。所有内网允许的设备均可免密变更配置。
-- 验收时检查更新订阅仅触发一次 fleet 更新，核对数量、更新时间、运行时长、AI 实际出口、电视绕过。测试重复点击、无效地址和坏模板。手动更新后才校验锁定，无法撤销内核已经接受的节点列表，订阅发布端须保留锁定节点及其实际出口。
+3. 检查 /data/userdisk 可用空间至少 1100 KiB。管理包先解到私有临时目录，核验后先替换 permanent-slots.sh 再替换 permanent.sh，每个文件以 root 私有权限同目录原子替换。新版管理器支持 ABI 1/2/3，旧管理器不能启动 ABI 3。不得重跑 trial 或 provision。
+4. 在 /data/shellcrash-be6500 核实 sh permanent.sh status。程序三槽满时只 discard 已退役包。SHA 设为已核实的 runtime.tar.gz 完整 SHA-256。执行 sh permanent.sh stage /tmp/runtime.tar.gz "$SHA"，成功后执行 sh permanent.sh upgrade "$SHA"。
+5. 核实 managed、选中包摘要、面板构建、分组选择、订阅数量、电视绕过、自愈、DNS 与代理连通。首次迁移后 state/local9 应有 config.yaml、subscription.url、private.json（均为 600）。检查生效配置与升级前一致，不输出内容。不得在生产设备上挪走旧目录做隔离测试。
+6. 失败先看 status，已自动恢复时停止操作。需要降级且仍托管时用新版管理器 upgrade 回保留的 v0.8 摘要，再恢复相应管理脚本。降级读取旧数据，两版配置不双向同步。紧急执行 sh permanent.sh rollback 会退出托管并移除开机入口。
+
+## 运行行为
+
+- 首次读取 v0.8 活动模板和订阅，旧 direct 只用于取得控制器密钥和原始缓存标识。普通启动、状态查询、自愈、替换不读取旧槽。保留历史目录供降级。配置未发布前断电，旧文件不变，启动中断标志可能使下一次接管跳过一次，优先确认原版是否正常。
+- 下载模板后修改，保留两个占位符（若未设置密钥则无密钥占位符）。只接收不超过 256 KiB 的 UTF-8 分块 YAML。可改分组、分流、DNS、嗅探、日志等级、tcp-concurrent、unified-delay、geodata-mode、受限 HTTP 规则提供器。规则文件用 ./ruleset/ 下的单层文件名与 HTTPS 地址。保留电视直连及前置规则、必要嗅探排除域名和 DNS 监听。勿在注释或规则链接里放凭据。
+- 上传模板和更换 HTTPS 订阅地址会短时重启，候选健康后才替换相应文件。手动刷新只调用 Mihomo 的 fleet PUT，不重启、不预下载，不因锁定节点消失而阻断更新。节点消失后允许重新选择，操作会先解除失效锁，不承诺出口恒定。
+- 高级设置中的恢复原版会关闭面板并撤销开机接管，保留数据。删除配置需先停服，验证原版后才删除 local9 正式模板，保留订阅、控制器信息与旧版数据。202 仅表示已提交任务。成功删除后原地址提供临时上传页，最多十分钟，使用 RAM 内旧模板检查新文件，超时退出。重新接管成功后核对开机标记。不要在正式验收中无备份试删。
+- 若入口超时、断电或接管失败，维持原版。Muse 通过 SSH 核实原版健康、无挂载冲突和维护任务，用备份的相同模板恢复 state/local9/config.yaml（同目录临时文件，root 600，校验后改名），保留 private.json 与 subscription.url。再用已核验摘要执行 sh permanent.sh activate "$SHA" 和 sh permanent.sh install。缺失模板备份时优先恢复 v0.8 旧包与旧状态。

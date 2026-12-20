@@ -253,7 +253,7 @@ def collect_panel_v2(permanent, source=None):
     body = permanent_build.replace(body, '    permanent_slots bound "$CRASHDIR/configs/direct" || exit 1',
         '''    case "$1:${2:-}" in
         panel_overview:|permanent_panel_control_locked:mode|permanent_panel_control_locked:core-version|permanent_panel_control_locked:rules)
-            [ "$CRASHDIR/configs/direct" -ef /data/userdisk/shellcrash-be6500/state/direct ] || exit 1 ;;
+            [ "$CRASHDIR/configs/direct" -ef /data/userdisk/shellcrash-be6500/state/local9 ] || exit 1 ;;
         *) permanent_slots bound "$CRASHDIR/configs/direct" || exit 1 ;;
     esac''')
     # Discard legacy URL/rollback paths from the managed build only.
@@ -266,7 +266,7 @@ def collect_panel_v2(permanent, source=None):
 )
 set_core_config() { echo '请使用家庭网络面板管理本地配置。'; }
 """ + body[body.index("direct_nodes() {"):]
-    files["be6500-permanent.abi"] = b"2\n"
+    files["be6500-permanent.abi"] = b"3\n"
     files["libs/local.lua"] = (src / "local.lua").read_bytes()
     # nodes.lua emits one escaped path and one compact JSON line.
     body = permanent_build.replace(body, r"""            path=$(printf '%s\n' "$pair" | head -n 1)
@@ -284,7 +284,7 @@ set_core_config() { echo '请使用家庭网络面板管理本地配置。'; }
     body = permanent_build.replace(body, body[start:end], '        measure) measure_node ;;\n')
     body = permanent_build.replace(body, "    query_nodes() {", (src / "measure.sh").read_text() + "    query_nodes() {")
     body = permanent_build.replace(body, 'direct_ready && return 0',
-        'if direct_ready; then panel_restore_pins; return $?; else status=$?; fi')
+        'if direct_ready; then panel_restore_pins || :; return 0; else status=$?; fi')
     body = permanent_build.replace(body, '        status=$?\n        now=$(direct_now)', '        now=$(direct_now)')
     body = permanent_build.replace(body, '            pair=$(query_nodes select)', r'''            panel_pins || exit 1
             if [ "$pin_file" != - ]; then

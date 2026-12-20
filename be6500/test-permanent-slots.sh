@@ -19,7 +19,7 @@ volume=$SLOT_FIXTURE/userdisk
 state=$volume/shellcrash-be6500/state
 slots=$state/direct
 # Simulate the same-inode bind. Mount table still requires unique exact rw.
-live=$slots
+live=${TEST_LIVE:-$slots}
 download=$SLOT_FIXTURE/run/direct.lock/download
 mounts=$SLOT_FIXTURE/mounts
 lifecycle_lock=$SLOT_FIXTURE/lifecycle.lock
@@ -152,6 +152,22 @@ expect 0 persistent_slots=imported import "$state/snapshot"
     [ "$(stat -c '%d:%i' "$direct")" = "$source_id" ]
 cmp "$direct/a/config.yaml" "$work/orig-a"
 cmp "$direct/b/config.yaml" "$work/orig-b"
+expect 0 required_kib=546 local-init
+newdir=$state/local9
+printf 'yaml\n' >"$newdir/config.yaml"
+printf 'url\n' >"$newdir/subscription.url"
+printf '{}\n' >"$newdir/private.json"
+mv "$direct" "$state/archived"
+printf 'ubi24:plugin %s ubifs rw 0 0\n' "$newdir" >"$work/mounts"
+export TEST_LIVE=$newdir
+expect 0 required_kib=546 bound "$newdir"
+expect 0 required_kib=546 before-index "$newdir"
+chmod 644 "$newdir/private.json"
+expect 1 reason=invalid_local_state bound "$newdir"
+chmod 600 "$newdir/private.json"
+unset TEST_LIVE
+: >"$work/mounts"
+mv "$state/archived" "$direct"
 # Purge must be explicitly invoked under the lifecycle lock with no live bind.
 expect 1 reason=purge_requires_lifecycle_lock_and_no_live_bind purge
 mkdir -m 700 "$work/lifecycle.lock"
@@ -190,7 +206,7 @@ rm "$direct/active"
 : >"$direct/index.ABCDEF"
 : >"$direct/b/url.new"
 expect 0 persistent_slots=purged purge
-[ ! -e "$state/profiles" ] && [ ! -e "$direct" ] && [ ! -e "$state/interrupted" ] && [ ! -e "$state/groups.v1" ] &&
+[ ! -e "$newdir" ] && [ ! -e "$state/profiles" ] && [ ! -e "$direct" ] && [ ! -e "$state/interrupted" ] && [ ! -e "$state/groups.v1" ] &&
     [ ! -e "$state/.groups.v1.next" ] && [ ! -e "$state/.interrupt.Ab42X9" ]
 grep -Fx retained "$state/snapshot/keep"
 grep -Fx retained "$state/unrelated"

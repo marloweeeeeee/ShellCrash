@@ -69,14 +69,14 @@ def package():
     archives = {k: {"sha256": digest(v), "bytes": len(v), "files": inspect(v)}
                 for k, v in result.items()}
     members = archives["runtime.tar.gz"]["files"]
-    if (members.get("be6500-permanent.abi") != digest(b"2\n")
+    if (members.get("be6500-permanent.abi") != digest(b"3\n")
             or members.get("be6500.version") != digest((panel.VERSION + "\n").encode())):
         raise ValueError("Unexpected ABI or version")
     for name in ("CHANGELOG.md", "UPGRADE.md"):
         result[name] = (HERE / name).read_bytes()
     if not result["CHANGELOG.md"].startswith(("# " + panel.NUMBER + "\n").encode()):
         raise ValueError("Changelog version mismatch")
-    manifest = dict(version=panel.VERSION, commit=panel.COMMIT, abi=2,
+    manifest = dict(version=panel.VERSION, commit=panel.COMMIT, abi=3,
                     target="BE6500 Pro managed", archives=archives)
     result["manifest.json"] = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
     result["SHA256SUMS"] = "".join(f"{digest(v)}  {k}\n" for k, v in sorted(result.items())).encode()

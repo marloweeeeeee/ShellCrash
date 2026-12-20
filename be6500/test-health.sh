@@ -19,7 +19,7 @@ rc=28
 [ "$(health_probe)" = controller ]
 rc=127
 if health_probe; then exit 1; fi
-base=$tmp runtime=$tmp shared=$tmp profile_lock=$tmp/direct.lock
+live=$tmp base=$tmp runtime=$tmp shared=$tmp profile_lock=$tmp/direct.lock
 echo 1 >"$tmp/crash_start_time"
 health_now() { echo "$clock"; }
 owned_direct() { return 0; }

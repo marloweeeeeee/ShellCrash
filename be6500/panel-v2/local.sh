@@ -1,17 +1,19 @@
-# Managed v2 only. The v1 bind stays read-only to this code for downgrade.
+# ABI 3: commit one validated object by same-filesystem rename. No live index.
 profile_paths() {
     state_dir=/data/userdisk/shellcrash-be6500/state
-    profiles=$state_dir/profiles
-    legacy=$CRASHDIR/configs/direct
+    profiles=$state_dir/local9
+    bound_path=$CRASHDIR/configs/direct
     p_lock=$TMPDIR/direct.lock
-    IFS= read -r old_slot <"$legacy/active" || return 1
-    case "$old_slot" in a|b|c) ;; *) return 1;; esac
-    baseline=$legacy/$old_slot/config.yaml
+    direct_slot=
+    baseline=$profiles/config.yaml
+    template=$baseline
+    address=$profiles/subscription.url
+    private=$profiles/private.json
 }
 profile_lua() (
     if [ "$1" = render ]; then
         hash=$(sha256sum <"$4") || exit 1
-        set -- "$@" "${hash%% *}"
+        set -- "$1" "$2" "$3" "$4" "$5" "${hash%% *}" "$6"
     fi
     lua "$CRASHDIR/libs/local.lua" "$@" 2>/dev/null
 )
@@ -23,33 +25,28 @@ profile_dir() {
         [ "$(stat -c %u:%a "$profiles")" = 0:700 ] &&
         [ "$(stat -c %d "$profiles")" = "$(stat -c %d "$state_dir")" ]
 }
-profile_active() {
-    profile_dir && private_profile "$profiles/active" &&
-        IFS= read -r direct_slot <"$profiles/active" || return 1
-    case "$direct_slot" in a|b) ;; *) return 1;; esac
-    [ "$(wc -c <"$profiles/active")" -eq 2 ]
-}
-profile_files() {
-    template=$profiles/$1.yaml
-    address=$profiles/$1.url
-    private_profile "$template" && private_profile "$address"
+profile_render() {
+    profile_lua render "$baseline" "$template" "$address" "$1" "$private"
 }
 direct_select() {
     profile_paths && profile_dir || return 1
     if [ "$1" = boot ] && [ -f "$p_lock/pending" ]; then
         IFS= read -r owner <"$p_lock/owner" || return 1
         case "$owner" in ''|*[!0-9]*) return 1;; esac
-        [ -d "/proc/$owner" ] && IFS= read -r direct_slot <"$p_lock/pending" || return 1
-        case "$direct_slot" in a|b) ;; *) return 1;; esac
-    else
-        profile_active || return 1
+        [ -d "/proc/$owner" ] && IFS= read -r pending <"$p_lock/pending" || return 1
+        case "$pending" in
+            migrate) template=$template.new; baseline=$template; address=$address.new; private=$private.new ;;
+            recover) template=$template.new; baseline=$template ;;
+            yaml) template=$template.new ;;
+            url) address=$address.new ;;
+            *) return 1 ;;
+        esac
     fi
-    profile_files "$direct_slot" || return 1
+    private_profile "$template" && private_profile "$address" && private_profile "$private" || return 1
     applied=$(stat -c %Y "$template") || return 1
     if [ "$1" = boot ]; then
         core_config=$(mktemp "$TMPDIR/local.XXXXXX") || return 1
-        profile_lua render "$baseline" "$template" "$address" "$core_config" ||
-            { rm -f "$core_config"; return 1; }
+        profile_render "$core_config" || { rm -f "$core_config"; return 1; }
     fi
 }
 direct_status() (
@@ -58,40 +55,68 @@ direct_status() (
     pidof CrashCore >/dev/null && running=true
     printf '{"slot":"%s","applied_at":%s,"running":%s,"can_rollback":false}\n' "$direct_slot" "$applied" "$running"
 )
-profile_store() (
-    permanent_slots before-index "$legacy" && profile_dir || exit 1
-    df -Pk "$state_dir" | awk 'END{exit !(NF>=6 && $4~/^[0-9]+$/ && $4>=1100)}' || exit 1
-    for kind in yaml url; do
-        dest=$profiles/$1.$kind
-        [ ! -L "$dest" ] && { [ ! -e "$dest" ] || private_profile "$dest"; } || exit 1
-        rm -f "$dest.new" &&
-            (set -C; cat "$p_lock/$kind" >"$dest.new") &&
-            cmp -s "$p_lock/$kind" "$dest.new" && mv -f "$dest.new" "$dest" || exit 1
-    done
-    sync
+profile_stage() (
+    umask 077
+    dest=$2.new
+    rm -f "$dest" && (set -C; cat "$1" >"$dest") && private_profile "$dest" &&
+        cmp -s "$1" "$dest"
 )
+profile_publish() {
+    private_profile "$1.new" && { [ ! -e "$1" ] || private_profile "$1"; } &&
+        [ ! -L "$1" ] && mv -f "$1.new" "$1"
+}
 profile_commit() (
-    profile_paths && profile_dir && permanent_slots before-index "$legacy" || exit 1
-    IFS= read -r candidate <"$p_lock/pending" || exit 1
-    case "$candidate" in a|b) ;; *) exit 1;; esac
-    profile_files "$candidate" || exit 1
-    rm -f "$profiles/active.new" &&
-        (set -C; printf '%s\n' "$candidate" >"$profiles/active.new") &&
-        mv -f "$profiles/active.new" "$profiles/active" || exit 1
+    profile_paths && profile_dir && permanent_slots before-index "$bound_path" || exit 1
+    IFS= read -r pending <"$p_lock/pending" || exit 1
+    sync || exit 1
+    case "$pending" in
+        migrate)
+            [ ! -e "$template" ] && profile_publish "$private" && profile_publish "$address" &&
+                sync && profile_publish "$template" || exit 1 ;;
+        recover) profile_publish "$template" || exit 1; rm -f "$profiles/deleted" || : ;;
+        yaml) profile_publish "$template" || exit 1 ;;
+        url) profile_publish "$address" || exit 1 ;;
+        *) exit 1 ;;
+    esac
     sync || :
 )
+profile_space() {
+    df -Pk "$state_dir" | awk 'END{exit !(NF>=6 && $4~/^[0-9]+$/ && $4>=1100)}'
+}
 profile_init() (
     umask 077
-    profile_paths && permanent_slots bound "$legacy" || exit 1
-    if [ -e "$profiles/active" ] || [ -L "$profiles/active" ]; then
-        direct_select ""; exit $?
+    profile_paths && permanent_slots bound "$bound_path" && profile_dir || exit 1
+    if [ -e "$template" ] || [ -L "$template" ]; then
+        direct_select "" || exit 1
+        rm -f "$template.new" "$address.new" "$private.new" "$profiles/deleted"
+        exit $?
     fi
-    [ -d "$profiles" ] || mkdir "$profiles" || exit 1
-    profile_dir && profile_lua split "$baseline" "$p_lock/yaml" "$p_lock/url" &&
-        profile_lua render "$baseline" "$p_lock/yaml" "$p_lock/url" "$p_lock/rendered" &&
-        cmp -s "$baseline" "$p_lock/rendered" &&
-        direct_preflight "$p_lock/rendered" && profile_store a &&
-        echo a >"$p_lock/pending"
+    if [ -e "$profiles/deleted" ]; then
+        [ -n "${rescue:-}" ] && private_profile "$rescue/accepted" &&
+            profile_lua render "$rescue/guard" "$rescue/accepted" "$address" "$p_lock/rendered" "$private" &&
+            direct_preflight "$p_lock/rendered" &&
+            profile_space && profile_stage "$rescue/accepted" "$template" &&
+            echo recover >"$p_lock/pending"
+        exit $?
+    fi
+    # v0.8 is the migration source. Never fall back to a stale v0.7 template.
+    old=$state_dir/profiles
+    profile_space && [ "$(readlink -f "$old")" = "$old" ] &&
+        [ "$(stat -c %u:%a "$old")" = 0:700 ] && private_profile "$old/active" &&
+        [ "$(wc -c <"$old/active")" -eq 2 ] && IFS= read -r slot <"$old/active" &&
+        IFS= read -r orig <"$state_dir/direct/active" || exit 1
+    case "$slot:$orig" in [ab]:[abc]) ;; *) exit 1;; esac
+    source=$state_dir/direct/$orig/config.yaml
+    private_profile "$old/$slot.yaml" && private_profile "$old/$slot.url" &&
+        profile_lua split "$source" "$p_lock/url" || exit 1
+    hash=$(sha256sum <"$p_lock/url") || exit 1
+    profile_lua migrate "$source" "$p_lock/provider" "${hash%% *}" &&
+        profile_stage "$p_lock/provider" "$private" &&
+        profile_stage "$old/$slot.url" "$address" &&
+        profile_stage "$old/$slot.yaml" "$template" || exit 1
+    baseline=$template.new template=$template.new address=$address.new private=$private.new
+    profile_render "$p_lock/rendered" && direct_preflight "$p_lock/rendered" &&
+        echo migrate >"$p_lock/pending"
 )
 profile_prepare() (
     umask 077
@@ -104,24 +129,16 @@ profile_prepare() (
     # Read exactly the declared number of bytes, including any NUL. Lua rejects
     # binary bodies and truncated uploads before the candidate reaches flash.
     profile_lua receive "$p_lock/$input" "$2" &&
-        profile_lua render "$baseline" "$p_lock/yaml" "$p_lock/url" "$p_lock/rendered" &&
+        profile_lua render "$baseline" "$p_lock/yaml" "$p_lock/url" "$p_lock/rendered" "$private" &&
         direct_preflight "$p_lock/rendered" || exit 21
     if cmp -s "$template" "$p_lock/yaml" && cmp -s "$address" "$p_lock/url"; then
         cmp -s "$TMPDIR/config.yaml" "$p_lock/rendered" && direct_ready || exit 23
         exit 20
     fi
-    panel_pins || exit 21
-    profile_lua inspect "$p_lock/rendered" "$pin_file" || exit 24
-    if [ "$1" = set-subscription ]; then
-        IFS= read -r url <"$p_lock/url" || exit 21
-        printf 'url = "%s"\n' "$url" | curl -q -gfsS --proto '=https' --noproxy '*' \
-            --connect-timeout 5 --max-time 25 --max-filesize 2097152 --config - \
-            -o "$p_lock/provider" 2>/dev/null &&
-            profile_lua members "$p_lock/provider" "$pin_file" || exit 25
-    fi
     "$BINDIR/CrashCore.raw" -t -d "$BINDIR" -f "$p_lock/rendered" >/dev/null 2>&1 || exit 21
-    next=a; [ "$direct_slot" != a ] || next=b
-    profile_store "$next" && echo "$next" >"$p_lock/pending" || exit 22
+    if [ "$input" = yaml ]; then dest=$template; else dest=$address; fi
+    profile_space && permanent_slots before-index "$bound_path" &&
+        profile_stage "$p_lock/$input" "$dest" && echo "$input" >"$p_lock/pending" || exit 22
 )
 fleet_info() (
     permanent_panel_controller GET providers/proxies/fleet | profile_lua fleet
@@ -132,11 +149,6 @@ fleet_update() (
     code=$(permanent_panel_controller PUT providers/proxies/fleet) || exit 27
     [ "$code" = 204 ] || exit 25
     rm -f "$CRASHDIR"/configs/.ms-*
-    panel_pins || exit 24
-    if [ "$pin_file" != - ]; then
-        list=$(permanent_direct_nodes groups) || exit 27
-        printf '\n\n%s' "$list" | panel_lua verify || exit 24
-    fi
     fleet_info || exit 27
 )
 profile_read() (
@@ -144,11 +156,12 @@ profile_read() (
     case "$1" in
         subscription) fleet_info ;;
         update-subscription) fleet_update ;;
-        download-config) profile_lua export "$baseline" "$template" "$address" ;;
+        download-config) profile_lua export "$baseline" "$template" "$address" "$private" ;;
         config-info) printf '{"bytes":%s,"applied":%s}\n' "$(stat -c %s "$template")" "$applied" ;;
         *) exit 1 ;;
     esac
 )
 profile_verify() (
-    panel_restore_pins && fleet_info >/dev/null
+    panel_restore_pins || :
+    fleet_info >/dev/null
 )

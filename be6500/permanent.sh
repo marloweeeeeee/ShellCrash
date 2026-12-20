@@ -41,9 +41,16 @@ owned_app() {
         [ "$live" -ef "$trial" ] && regular "$live/.permanent-managed" &&
         cmp -s "$base/.permanent-owner-v1" "$live/.permanent-managed"
 }
+profile_root() {
+    if [ -f "$1/be6500-permanent.abi" ] && [ "$(cat "$1/be6500-permanent.abi")" = 3 ]; then
+        printf '%s\n' "$state/local9"
+    else
+        printf '%s\n' "$state/direct"
+    fi
+}
 owned_direct() {
     owned_app && one_mount "$live/configs/direct" ubi24:plugin ubifs &&
-        [ "$live/configs/direct" -ef "$direct" ]
+        [ "$live/configs/direct" -ef "$(profile_root "$live")" ]
 }
 storage() { sh "$home/permanent-slots.sh" "$@" >/dev/null; }
 mount_guard() { sh "$home/storage-preflight.sh" --guard >/dev/null; }
@@ -250,7 +257,8 @@ archive_check() (
     abi=1
     if printf '%s\n' "$names" | grep -qx 'libs/local[.]lua'; then abi=2; fi
     tar -xOzf "$f" be6500-permanent.abi >"$abi_tmp" &&
-        printf '%s\n' "$abi" | cmp -s - "$abi_tmp" || exit 1
+        { printf '%s\n' "$abi" | cmp -s - "$abi_tmp" ||
+          { [ "$abi" = 2 ] && printf '3\n' | cmp -s - "$abi_tmp"; }; } || exit 1
     tar -xOzf "$f" be6500.version | awk '
         NR==1 {ok=$0 ~ /^[0-9]+\.[0-9]+\.[0-9]+-permanent-preview$/}
         END {exit !(NR==1&&ok)}
@@ -395,7 +403,7 @@ start_candidate() {
     digest=$1
     file=$(archive_file "$digest") || return 1
     no_mount "$live" && no_mount "$live/configs/direct" && no_foreign_below_live &&
-        archive_check "$file" "$digest" && storage check && discard_inactive || return 1
+        archive_check "$file" "$digest" && discard_inactive || return 1
     # A failed first migration must not leak a candidate into an ABI 1 retry.
     if [ "$profile_ours" = yes ]; then rm -f "$profile_lock/pending" || return 1; fi
     prepare "$file" >/dev/null || return 1
@@ -411,6 +419,12 @@ start_candidate() {
         return 1
     fi
     owned_stage && verify_keys && share_assets || return 1
+    direct=$(profile_root "$trial") || return 1
+    if [ "$direct" = "$state/local9" ]; then
+        storage local-init || return 1
+    else
+        storage check || return 1
+    fi
     mkdir "$trial/configs/direct" || return 1
     printf '%s\n' "$digest" >"$trial/.permanent-managed" || return 1
     if ! core_stopped; then verify_stock && stop_live || return 1; fi
@@ -486,7 +500,7 @@ show_status() {
 }
 transition_from_stock() {
     requested=$1
-    verify_stock && storage check && [ "$(panel_class)" = absent ] && panel_port_clear &&
+    verify_stock && [ "$(panel_class)" = absent ] && panel_port_clear &&
         archive_check "$(archive_file "$requested")" "$requested" &&
         acquire_profile && write_marker pending || return 1
     transition_pending=yes
@@ -506,7 +520,7 @@ transition_from_stock() {
 upgrade() {
     requested=$1
     owned_direct && read_release && [ "$(active_digest)" = "$chosen" ] &&
-        [ "$chosen" != "$requested" ] && storage check &&
+        [ "$chosen" != "$requested" ] && storage bound "$live/configs/direct" &&
         archive_check "$(archive_file "$requested")" "$requested" &&
         archive_check "$(archive_file "$chosen")" "$chosen" || return 1
     last_good=$chosen
@@ -676,7 +690,7 @@ health_tick() {
     fi
     [ ! -d "$profile_lock" ] && owns_core "$shared/CrashCore.raw" && [ "$hp" = "$pids" ] &&
         read_release && [ "$(active_digest)" = "$chosen" ] && acquire_profile &&
-        [ "$(with_env health_probe)" = "$reason" ] && storage check && write_marker pending || return 1
+        [ "$(with_env health_probe)" = "$reason" ] && storage bound "$live/configs/direct" && write_marker pending || return 1
     transition_pending=yes
     if [ "$older_at" = 0 ] || [ "$((now-older_at))" -ge 1800 ]; then
         printf '%s\n' "$now 0 $now $last none" >"$hf" || return 1
@@ -743,9 +757,96 @@ managed_profile() {
     return 29
 }
 
+# Runs in a separate procd job, never inside the panel being stopped.
+# While stock is active a disposable, upload-only CGI has the same LAN gate.
+rescue_close() {
+    if [ -n "${rescue_pid:-}" ]; then
+        kill "$rescue_pid" 2>/dev/null || :
+        wait "$rescue_pid" 2>/dev/null || :
+        rescue_pid=
+    fi
+}
+rescue_cleanup() {
+    rescue_close
+    if [ -n "${rescue:-}" ] && private_dir "$rescue" && [ "$(inode "$rescue")" = "$rescue_id" ]; then
+        rm -f "$rescue/web/cgi-bin/profile" "$rescue/web/index.html" "$rescue/local.lua" \
+            "$rescue/guard" "$rescue/body" "$rescue/out" "$rescue/accepted"
+        rmdir "$rescue/busy" 2>/dev/null || :
+        rmdir "$rescue/web/cgi-bin" "$rescue/web" "$rescue" 2>/dev/null || :
+    fi
+}
+retire() {
+    # Let the requesting CGI flush its 202 response before stopping uhttpd.
+    sleep 2
+    owned_direct && read_release && [ "$(active_digest)" = "$chosen" ] &&
+        [ "$(profile_root "$live")" = "$state/local9" ] &&
+        storage bound "$live/configs/direct" || return 1
+    if [ "$1" = stock ]; then rollback_or_uninstall rollback; return; fi
+    core_stopped && private_dir "$base/.service-stopped" && command -v uhttpd >/dev/null || return 1
+    rescue=$(mktemp -d /tmp/sc-upload.XXXXXX) || return 1
+    rescue_id=$(inode "$rescue") || return 1
+    trap 'rescue_cleanup; release_locks' EXIT
+    dir9=$state/local9
+    mkdir -p "$rescue/web/cgi-bin" &&
+        cp "$live/web/cgi-bin/profile" "$rescue/web/cgi-bin/profile" &&
+        chmod 700 "$rescue/web/cgi-bin/profile" &&
+        cp "$live/libs/local.lua" "$rescue/local.lua" &&
+        cp "$dir9/config.yaml" "$rescue/guard" || return 1
+    cat >"$rescue/web/index.html" <<'PAGE' || return 1
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>恢复家庭网络</title><style>body{background:#12261e;color:#faf6e7;font:17px/1.6 system-ui;margin:12vh auto;max-width:28em;padding:24px}input,button{display:block;margin:20px 0;padding:12px;max-width:90%}button{background:#faf6e7;color:#12261e;border:0;border-radius:12px}</style>
+<h2>原版已接管</h2><p id="info">本地配置已删除。临时上传入口开放 10 分钟，请使用之前下载的模板。上传成功后将尝试重新接管。</p>
+<input type=file accept=".yaml,.yml" id="file"><button id="send">上传并启用</button>
+<script>
+const send=document.querySelector('#send'),info=document.querySelector('#info');
+send.onclick=async()=>{
+ const f=document.querySelector('#file').files[0];
+ if(!f||!f.size||f.size>262144){info.textContent='请选择不超过 256 KiB 的 YAML 文件。';return}
+ send.disabled=true;
+ try{
+ const r=await fetch('/cgi-bin/profile?upload-config',{method:'POST',headers:{'Content-Type':'application/x-shellcrash'},body:f});
+ if(r.status===202){info.textContent='已提交，请稍后刷新确认。若无法访问，请检查原版服务和接管状态。';return}
+ info.textContent='未接受该配置，请检查模板。'
+ }catch{info.textContent='入口已关闭或连接中断，请核实服务状态。'}
+ send.disabled=false
+}
+</script>
+PAGE
+    rollback_or_uninstall rollback && verify_stock && mount_guard &&
+        private_dir "$dir9" && regular "$dir9/config.yaml" &&
+        cmp -s "$dir9/config.yaml" "$rescue/guard" || return 1
+    transition_pending=no
+    # Do not hold the old core lock through another activation.
+    if [ -d "$profile_lock" ]; then
+        [ "$(inode "$profile_lock")" = "$profile_inode" ] &&
+            rm -f "$profile_lock/owner" && rmdir "$profile_lock" || return 1
+    fi
+    profile_ours=no
+    (set -C; echo 1 >"$dir9/deleted") && sync &&
+        rm "$dir9/config.yaml" && rm -f "$dir9/config.yaml.new" && sync || return 1
+    uhttpd -f -p 0.0.0.0:9998 -h "$rescue/web" -c /dev/null -x /cgi-bin -t 30 -T 30 &
+    rescue_pid=$!
+    remaining=600
+    while [ "$remaining" -gt 0 ] && kill -0 "$rescue_pid" 2>/dev/null; do
+        if regular "$rescue/accepted"; then
+            sleep 2
+            rescue_close
+            previous_choice=$older
+            transition_from_stock "$chosen" && edit_hook add
+            return
+        fi
+        remaining=$((remaining-1))
+        sleep 1
+    done
+}
+
 run() {
+    rescue= rescue_pid= rescue_id=
     action=${1:-}
     case "$action" in
+        retire)
+            [ "$#" = 2 ] || return 2
+            case "$2" in stock|delete) ;; *) return 2 ;; esac ;;
         service)
             [ "$#" = 2 ] || return 2
             case "$2" in start|stop|restart) ;; *) return 2 ;; esac ;;
@@ -786,6 +887,7 @@ run() {
     load_trial || { fail reviewed_trial_library_unavailable; return 1; }
     case "$action" in
         upload-config|set-subscription) managed_profile "$1" "$2" ;;
+        retire) retire "$2" ;;
         service) managed_service "$2" ;;
         health) health_tick ;;
         provision)
@@ -805,7 +907,7 @@ run() {
         install)
             owned_direct && read_release && [ "$(active_digest)" = "$chosen" ] &&
                 owns_core "$shared/CrashCore.raw" && with_env managed_ready >/dev/null 2>&1 &&
-                storage check && edit_hook add || return 1
+                storage bound "$live/configs/direct" && edit_hook add || return 1
             if [ "$(panel_class)" != owned ]; then printf 'panel=unavailable_routing_healthy\n' >&2; fi ;;
         boot) boot_start ;;
         rollback|uninstall) rollback_or_uninstall "$action" "${2:-}" ;;

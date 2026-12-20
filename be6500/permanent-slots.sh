@@ -251,7 +251,7 @@ purge_metadata() {
 }
 
 purge_profiles() (
-    dir=$state/profiles
+    dir=$state/${2:-profiles}
     if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then exit 0; fi
     directory "$dir" && [ "$(stat -c %d "$dir")" = "$(stat -c %d "$state")" ] &&
         awk -v p="$dir" '$2==p || index($2,p "/")==1 {bad=1} END{exit bad}' "$mounts" ||
@@ -259,6 +259,9 @@ purge_profiles() (
     for member in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
         [ -e "$member" ] || [ -L "$member" ] || continue
         case "${member##*/}" in
+            config.yaml|config.yaml.new|private.json|private.json.new) [ "$dir" = "$state/local9" ] || deny unexpected_file; limit=262144 ;;
+            subscription.url|subscription.url.new) [ "$dir" = "$state/local9" ] || deny unexpected_file; limit=4096 ;;
+            deleted) [ "$dir" = "$state/local9" ] || deny unexpected_file; limit=2 ;;
             active|active.new) limit=2 ;;
             [ab].yaml|[ab].yaml.new) limit=262144 ;;
             [ab].url|[ab].url.new) limit=4096 ;;
@@ -283,6 +286,7 @@ purge_slots() {
         sid=$(identity "$slots") || deny unsafe_slot_purge_path
         purge_slot_inventory
     fi
+    purge_profiles inventory local9 || exit 1
     purge_profiles inventory || exit 1
     purge_metadata inventory
     # Preflight every managed directory and candidate entry before deletion;
@@ -305,6 +309,7 @@ purge_slots() {
         done
         rmdir "$slots" || deny partial_purge_retry
     fi
+    purge_profiles delete local9 || exit 1
     purge_profiles delete || exit 1
     purge_metadata delete
     sync || deny partial_purge_retry
@@ -313,7 +318,7 @@ purge_slots() {
 
 main() {
     case "${1:-}" in
-        check|purge) [ "$#" -eq 1 ] || usage ;;
+        check|local-init|purge) [ "$#" -eq 1 ] || usage ;;
         import|bound|before-index) [ "$#" -eq 2 ] || usage ;;
         before-write) [ "$#" -eq 5 ] || usage ;;
         *) usage ;;
@@ -326,6 +331,38 @@ main() {
         purge) purge_slots; return ;;
     esac
     directory "$volume/shellcrash-be6500" && directory "$state" || deny state_not_private
+    local_dir=$state/local9
+    case "$1" in
+        local-init)
+            if [ ! -e "$local_dir" ]; then mkdir -m 700 "$local_dir" || deny local_create; fi ;;
+        bound|before-index)
+            if [ "$live" -ef "$local_dir" ]; then
+                slots=$local_dir
+                bind_guard "$2" || deny persistent_bind_not_verified
+            fi ;;
+    esac
+    if [ "$1" = local-init ] || [ "$slots" = "$local_dir" ]; then
+        directory "$local_dir" && [ "$(stat -c %d "$local_dir")" = "$(stat -c %d "$volume")" ] ||
+            deny invalid_local_dir
+        if [ ! -e "$local_dir/config.yaml" ]; then
+            # Only a first conversion needs the source slots.
+            [ ! -L "$local_dir/config.yaml" ] || deny unsafe_local_config
+            if [ -e "$local_dir/deleted" ] || [ -L "$local_dir/deleted" ]; then
+                file_size "$local_dir/deleted" 2 >/dev/null &&
+                    file_size "$local_dir/subscription.url" 4096 >/dev/null &&
+                    file_size "$local_dir/private.json" 262144 >/dev/null || deny invalid_deleted_state
+            else
+                slots=$state/direct
+                validate_slots
+            fi
+        else
+            file_size "$local_dir/config.yaml" 262144 >/dev/null &&
+                file_size "$local_dir/subscription.url" 4096 >/dev/null &&
+                file_size "$local_dir/private.json" 262144 >/dev/null || deny invalid_local_state
+        fi
+        budget 1
+        return
+    fi
     validate_slots
     case "$1" in
         check) : ;; # No requirement to have a bind before the manager makes it.

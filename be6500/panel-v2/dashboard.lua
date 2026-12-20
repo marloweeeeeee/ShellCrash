@@ -65,7 +65,7 @@ if op=="overview" then
     local list=inventory.groups
     status.unavailable=inventory.unavailable
     local started=tonumber((read(arg[5].."/crash_start_time",32)))
-    -- Use the same slot snapshot as the status, including legacy one-line indexes.
+    -- Keep the existing API revision shape with an empty slot for ABI 3.
     local revision=status.slot.."-"..(type(status.applied_at)=="number" and string.format("%.0f",status.applied_at) or "")
     local delays,seen={},{}
     for _,g in ipairs(list) do
@@ -99,8 +99,7 @@ end
 if op=="plan" or op=="verify" then
     for name,n in pairs(pins) do
         local g=groups[name]
-        physical(g,n)
-        if g.now~=n then
+        if pcall(physical,g,n) and g.now~=n then
             assert(op=="plan")
             local path=name:gsub("([^%w%-%._~])",function(c)return string.format("%%%02X",c:byte())end)
             print(path.." "..json.encode({name=n}))

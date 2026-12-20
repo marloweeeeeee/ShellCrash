@@ -33,12 +33,12 @@ class Dashboard(unittest.TestCase):
         (root/'tmp/crash_start_time').write_text('12345\n')
         (root/'configs').mkdir()
         (root/'state/direct/a').mkdir(parents=True)
-        (root/'configs/direct').symlink_to(root/'state/direct')
+        (root/'configs/direct').symlink_to(root/'state/local9')
         (root/'state/direct/a/config.yaml').write_text('fixture')
         (root/'state/direct/active').write_text('a\n\n10\n')
-        (root/'state/profiles').mkdir(mode=0o700)
-        for name,data in [('active','a\n'),('a.yaml','fixture'),('a.url','https://example.org/sub\n')]:
-            dest=root/'state/profiles'/name
+        (root/'state/local9').mkdir(mode=0o700)
+        for name,data in [('private.json','{}'),('config.yaml','fixture'),('subscription.url','https://example.org/sub\n')]:
+            dest=root/'state/local9'/name
             dest.write_text(data)
             dest.chmod(0o600)
         (root/'run').write_text(r'''
@@ -107,7 +107,7 @@ esac
         self.call('hot')
         self.assertFalse((self.root/'writes').exists())
         self.inv('Tokyo',['Tokyo'])
-        self.call('boot',ok=False)
+        self.call('boot')
         self.call('unpin','AI\nLA 1\n')
         self.call('boot')
         self.assertEqual(self.call('overview')['pins'],{})
@@ -128,7 +128,7 @@ esac
         self.assertEqual((self.root/'puts').read_text(),'put\nput\n')
         (self.root/'timeout').unlink()
         self.inv('Tokyo',['Tokyo'])
-        self.call('update-subscription',ok=False)
+        self.assertEqual(self.call('update-subscription'),expected)
         self.assertEqual(self.call('overview')['pins'],{'AI':'LA 1'})
         for retired in ['refresh','apply','rollback']:
             self.call(retired,ok=False)
@@ -159,14 +159,14 @@ end
         view=self.call('overview')
         self.assertEqual(view['delays']['LA 1']['delay'],42)
         self.assertEqual(view['status']['mode'],'rule')
-        os.utime(self.root/'state/profiles/a.yaml',(20,20))
+        os.utime(self.root/'state/local9/config.yaml',(20,20))
         self.assertEqual(self.call('overview')['delays'],{})
         (self.root/'bad').touch()
         self.call('pin','AI\nLA 1\n',False)
         (self.root/'bad').unlink()
         (self.root/'state/pins.v1').symlink_to(self.root/'inventory')
         self.call('select','AI\nTokyo\n',False)
-        self.call('boot',ok=False)
+        self.call('boot')
         (self.root/'life').mkdir()
         self.call('overview',ok=False)
 

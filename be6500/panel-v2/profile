@@ -28,7 +28,7 @@ case "$QUERY_STRING" in
     overview|info|groups|status|subscription|update-subscription|config-info|download-config|mode|core-version|core-check|rules|update-rules) [ "$CONTENT_LENGTH" -eq 0 ] || bad ;;
     service)
         IFS= read -r desired || bad
-        case "$desired" in start|stop|restart) ;; *) bad ;; esac
+        case "$desired" in start|stop|restart|stock|delete) ;; *) bad ;; esac
         [ "$(printf '%s\n' "$desired" | wc -c)" -eq "$CONTENT_LENGTH" ] || bad
         extra=''
         if IFS= read -r extra || [ -n "$extra" ]; then bad; fi ;;
@@ -57,11 +57,30 @@ if [ "$supplied" != "$web" ]; then
     esac
 fi
 cd "$web/.." || deny
+case "$PWD" in
+    /tmp/sc-upload.??????)
+        [ "$QUERY_STRING" = upload-config ] && [ -f guard ] && [ ! -e accepted ] || deny
+        mkdir busy 2>/dev/null || reply '409 Conflict' '{"error":"busy"}'
+        trap 'rm -f body out; rmdir busy' EXIT
+        dir=/data/userdisk/shellcrash-be6500/state/local9
+        hash=$(sha256sum <"$dir/subscription.url") || bad
+        env -i PATH="$PATH" lua local.lua receive body "$CONTENT_LENGTH" 2>/dev/null &&
+            env -i PATH="$PATH" lua local.lua render guard body "$dir/subscription.url" out "${hash%% *}" "$dir/private.json" 2>/dev/null &&
+            [ ! -e accepted ] && mv body accepted || bad
+        reply '202 Accepted' '{"result":"queued"}' ;;
+esac
 [ -f be6500.version ] && [ -f menu.sh ] || deny
 # Discard request headers before starting service scripts. Never return raw output.
 run() { env -i PATH="$PATH" HOME=/root USER=root /bin/sh ./menu.sh profile "$1" 2>/dev/null; }
 case "$QUERY_STRING" in
     service)
+        case "$desired" in
+            stock|delete)
+                [ -f .permanent-managed ] && [ ! -d /tmp/sc-trial.lock ] || reply '409 Conflict' '{"error":"busy"}'
+                env -i PATH="$PATH" ubus call service set '{"name":"sc-be6500-retire","instances":{"job":{"command":["/bin/sh","/data/shellcrash-be6500/permanent.sh","retire","'"$desired"'"]}}}' >/dev/null 2>&1 ||
+                    reply '503 Service Unavailable' '{"error":"failed"}'
+                reply '202 Accepted' '{"result":"queued"}' ;;
+        esac
         env -i PATH="$PATH" HOME=/root USER=root /bin/sh /data/shellcrash-be6500/permanent.sh service "$desired" </dev/null >/dev/null 2>&1
         rc=$?
         [ "$rc" != 75 ] || reply '409 Conflict' '{"error":"busy"}'

@@ -56,7 +56,7 @@
   function validUrl(url) {
     if (typeof url !== 'string' || !url.startsWith('https://') ||
         /[\s"\\]/.test(url) || new TextEncoder().encode(url).length > 4095) return false;
-    try { return new URL(url).hostname.length > 0; } catch (_) { return false; }
+    try { const v=new URL(url);return !!v.hostname && !v.username && !v.password && !url.includes('#'); } catch (_) { return false; }
   }
   const version = v => typeof v === 'string' && /^[\p{L}\p{N}._+ -]{1,100}$/u.test(v) ? v : null;
 
@@ -71,7 +71,7 @@
       return item + '\n';
     }
     if (op === 'service') {
-      if (!['start','stop','restart'].includes(item)) throw fail('invalid');
+      if (!['start','stop','restart','stock','delete'].includes(item)) throw fail('invalid');
       return item + '\n';
     }
     if (op === 'upload-config') {
@@ -184,7 +184,7 @@
         if (!['selected','selected_not_saved'].includes(data.result)) throw fail('malformed');
         return data.result;
       case 'service':
-        if (!['started','stopped','restarted'].includes(data.result)) throw fail('malformed');
+        if (!['started','stopped','restarted','queued'].includes(data.result)) throw fail('malformed');
         return data.result;
       case 'subscription':
       case 'update-subscription':
@@ -505,7 +505,7 @@
       r.current.textContent=g.now || '未报告';
       if (pins.has(g.name)) r.lock.removeAttribute('hidden'); else r.lock.setAttribute('hidden','');
       r.delay.textContent=delayText(results.get(g.now));
-      if (pins.has(g.name) && pins.get(g.name)!==g.now) r.delay.textContent='锁定异常';
+      if (pins.has(g.name) && pins.get(g.name)!==g.now) r.delay.textContent=g.choices.includes(pins.get(g.name))?'锁定异常':'锁定失效';
     }
     function render() {
       $('run-state').setAttribute('data-live',String(status?.running === true));
@@ -574,6 +574,8 @@
           case 'update-rules':
           case 'rules': b.disabled = busy || status?.running !== true; break;
           case 'core': b.disabled = busy; break;
+          case 'return-stock': b.disabled=busy || !status; break;
+          case 'delete-config':
           case 'svc-start': b.disabled = busy || status?.running !== false; break;
           case 'svc-restart':
           case 'svc-stop': b.disabled = busy || status?.running !== true; break;
@@ -720,7 +722,7 @@
       if (busy || !groupReady) return;
       const group=groups.find(g=>g.name===name);
       if (!group) return;
-      const locked=pins.has(name), known=new Set(groups.map(g=>g.name));
+      const locked=pins.has(name), stale=locked && !group.choices.includes(pins.get(name)), known=new Set(groups.map(g=>g.name));
       const list=el('ul','list'), labels=new Map();
       const measure=button('button',measuring?'测速中…':'测延迟',()=>measureAll());
       measure.disabled=measuring || !poolFor(groups,name).length;
@@ -732,12 +734,16 @@
       for (const node of options) {
         const current=node===group.now, kind=choiceKind(group,node,known);
         const row=el('li'), pick=button('row',undefined,async()=>{
-          if (busy || (locked && !current) || !dialog.open || !groupReady) return;
-          if (current) { closeSheet(); return; }
+          if (busy || (locked && !stale && !current) || !dialog.open || !groupReady) return;
+          if (current && !stale) { closeSheet(); return; }
           busy=true;
           for (const b of controls) b.disabled=true;
           set('sheet-note','正在切换至 '+node+'…');
           try {
+            if(stale) {
+              await api('unpin',{group:name,node:pins.get(name)});
+              pins.delete(name);
+            }
             const r=await api('select',{group:name,node});
             group.now=node;
             updateRow(group);updateTime();
@@ -755,6 +761,7 @@
             else set('sheet-note',issue+' 请关闭后刷新。');
           } finally {
             busy=false;
+            if(stale) render();
           }
         });
         const info=el('span','nodeinfo');
@@ -772,10 +779,10 @@
           ({group:'跟随策略组',action:'内置动作',unknown:'类别未确认'}[kind]));
         if (kind==='node') labels.set(node,detail);
         pick.append(detail);
-        pick.disabled=locked && !current;
+        pick.disabled=locked && !stale && !current;
         row.append(pick); list.append(row);
       }
-      sheet(name,issue || (locked?'固定出口 · '+pins.get(name):'选择节点'),[list],[stamp,measure]);
+      sheet(name,issue || (stale?'锁定节点已移除，改选后解除旧锁定':locked?'固定出口 · '+pins.get(name):'选择节点'),[list],[stamp,measure]);
       picker={name,measure};
       for (const [n,label] of labels) pickerLabels.set(n,label);
       updateTime();
@@ -984,6 +991,19 @@
         if(!busy && !dialog.open) confirm('替换本地配置？','校验通过后代理会短暂中断。启动失败将自动尝试恢复。','确认替换',()=>replaceLocal('upload-config',text));
       } catch { note('无法读取文件，请检查 UTF-8 编码。',true); }
     };
+    function leaveManaged(remove) {
+      const title=remove?'删除本地配置？':'恢复原版 ShellCrash？';
+      const detail=remove?'请先下载配置模板。原版恢复成功后才删除当前模板，保留订阅和旧版数据。10 分钟内刷新本页可重新上传，超时需通过 SSH 恢复。':'代理会短暂中断。保留当前配置，关闭面板并取消开机接管。再次启用需要 SSH。';
+      confirm(title,detail,remove?'删除并恢复原版':'恢复原版',async()=>{
+        busy=true; render();
+        try {
+          if(await api('service',remove?'delete':'stock')!=='queued') throw fail('failed');
+          sheet('已提交恢复请求',remove?'请稍后刷新，确认原版已恢复并进入临时上传页。':'原版接管后面板会关闭。请核实网络和实际运行状态。',[],[]);
+        } catch {
+          busy=false; render(); note('恢复结果未确认，请检查服务状态。',true);
+        }
+      });
+    }
     function serviceAction(action) {
       const titles = {start:'正在启动服务…',stop:'正在停止服务…',restart:'正在重启服务…'};
       const done = {started:'服务已启动。',stopped:'代理服务已停止。',restarted:'服务已重启。'};
@@ -1009,6 +1029,8 @@
         case 'update-subscription': updateFeed(); break;
         case 'config': configSheet(); break;
         case 'update-rules': updateRules(); break;
+        case 'return-stock': leaveManaged(false); break;
+        case 'delete-config': leaveManaged(true); break;
         case 'svc-start': serviceAction('start'); break;
         case 'svc-stop': confirm('停止代理服务？','停止后固定出口保护将暂停。重启路由器会重新接管。','确认停止',() => serviceAction('stop')); break;
         case 'svc-restart': confirm('重启代理服务？','代理会断开几秒后恢复。','确认重启',() => serviceAction('restart')); break;

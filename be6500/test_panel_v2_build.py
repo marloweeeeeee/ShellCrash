@@ -48,7 +48,7 @@ class PanelV2Build(unittest.TestCase):
                     self.assertEqual(delta, {"be6500-permanent.abi", "panel.sh", "libs/get_config.sh", "menu.sh", "libs/set_cron.sh", "libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
                                              "web/index.html", "web/style.css", "web/app.js",
                                              "web/cgi-bin/profile", "libs/nodes.lua"})
-                    self.assertEqual(b.extractfile("be6500-permanent.abi").read(), b"2\n")
+                    self.assertEqual(b.extractfile("be6500-permanent.abi").read(), b"3\n")
                     v = panel_v2_build.VERSION.encode()
                     page = b.extractfile("web/index.html").read()
                     self.assertIn(b'name="shellcrash-panel-version" content="' + v + b'"', page)

@@ -41,7 +41,13 @@ class Profiles(unittest.TestCase):
         self.root=r=Path(d.name)
         for name in ("state/direct/c","app/configs","app/libs","app/menus","run","base","shared"):
             (r/name).mkdir(parents=True)
-        (r/"app/configs/direct").symlink_to(r/"state/direct")
+        (r/"state/local9").mkdir(mode=0o700)
+        (r/"state/profiles").mkdir(mode=0o700)
+        for name,value in [("active","a\n"),("a.yaml",TEMPLATE),("a.url",FEED+"\n")]:
+            path=r/"state/profiles"/name
+            path.write_text(value)
+            path.chmod(0o600)
+        (r/"app/configs/direct").symlink_to(r/"state/local9")
         (r/"state/direct/active").write_text("c\nb\n100\n")
         (r/"state/direct/c/config.yaml").write_text(BASE)
         (r/"state/pins.v1").write_text('{"AI":"LA 1"}')
@@ -71,11 +77,12 @@ direct_start() {
     [ ! -f reject_all ] && { [ ! -f reject ] || [ ! -e "$p_lock/pending" ]; }
 }
 profile_verify() { [ ! -f fail_verify ] || [ ! -f "$TMPDIR/direct.lock/pending" ]; }
-curl() { cat >/dev/null; cp mock-provider "$p_lock/provider"; }
+curl() { echo unexpected >>unwanted-download; return 1; }
 sync() { :; }
 """)
         (r/"run.sh").write_text(manager+r"""
 live=$PWD/app state=$PWD/state runtime=$PWD/run shared=$PWD/shared base=$PWD/base
+[ ! -f allow-recovery ] || rescue=$PWD/recovery
 profile_lock=$runtime/direct.lock profile_ours=no lifecycle_lock=$PWD/unused life_inode= trial_code=
 trap release_locks EXIT
 owned_direct() { :; }
@@ -118,12 +125,96 @@ esac
         self.call('upload-config',TEMPLATE,23)
         (r/'offline').unlink()
         self.call('upload-config',NEXT)
-        self.assertEqual((r/"state/profiles/active").read_text(),'b\n')
+        self.assertEqual((r/"state/local9/config.yaml").read_text(),NEXT)
         self.call('init')
         self.assertEqual(json.loads(self.call('export'))['template'],NEXT)
         self.assertEqual((r/"state/direct/c/config.yaml").read_text(),BASE)
         self.assertEqual((r/"state/profiles/a.yaml").read_text(),TEMPLATE)
         self.assertIn('tv',(r/'events').read_text())
+
+    def test_no_legacy(self):
+        r=self.root
+        for name in ("direct","profiles"):
+            (r/"state"/name).rename(r/name)
+        (r/"state/local9/config.yaml.new").write_text('truncated')
+        self.call('init')
+        self.assertFalse((r/'state/local9/config.yaml.new').exists())
+        self.assertEqual((r/'run/config.yaml').read_text(),BASE)
+        self.call('upload-config',NEXT)
+        self.call('set-subscription','https://demo.invalid/next\n')
+        self.call('init')
+        self.assertEqual(json.loads(self.call('export'))['template'],NEXT)
+        self.assertIn('https://demo.invalid/next',(r/'run/config.yaml').read_text())
+        self.assertEqual(len(list((r/"state/local9").iterdir())),3)
+
+    def test_recovery_upload(self):
+        r=self.root
+        local=r/'state/local9'
+        rescue=r/'recovery'
+        cgi=rescue/'web/cgi-bin/profile'
+        cgi.parent.mkdir(parents=True)
+        (local/'config.yaml').rename(rescue/'guard')
+        (local/'deleted').write_text('1\n')
+        self.call('init',rc=1)
+        self.assertFalse((local/'config.yaml').exists())
+        (rescue/'local.lua').write_bytes(self.files['libs/local.lua'])
+        body=self.files['web/cgi-bin/profile'].decode().replace('/tmp/sc-upload.??????',str(rescue))
+        body=body.replace('/data/userdisk/shellcrash-be6500/state/local9',str(local))
+        cgi.write_text(body.replace('PATH=/usr/sbin:/usr/bin:/sbin:/bin','PATH='+os.environ['PATH']))
+        def upload(yaml,origin='http://192.168.31.1:9998'):
+            env=dict(os.environ,HTTP_ORIGIN=origin,HTTP_HOST='192.168.31.1:9998',REMOTE_ADDR='192.168.31.2',
+                     CONTENT_TYPE='application/x-shellcrash',REQUEST_METHOD='POST',CONTENT_LENGTH=str(len(yaml.encode())),
+                     QUERY_STRING='upload-config',DOCUMENT_ROOT=str(rescue/'web'))
+            out=subprocess.run(['busybox','ash',str(cgi)],env=env,input=yaml.encode(),capture_output=True,check=True)
+            return int(out.stdout.split()[1])
+        self.assertEqual(upload(NEXT,'https://invalid.example'),403)
+        self.assertEqual(upload(NEXT+'external-ui: /tmp\n'),400)
+        self.assertEqual(upload(NEXT),202)
+        self.assertEqual(upload(TEMPLATE),403)
+        (r/'allow-recovery').touch()
+        self.call('init')
+        self.assertEqual((local/'config.yaml').read_text(),NEXT)
+        self.assertFalse((local/'deleted').exists())
+
+    def test_retire_requires_stock(self):
+        r=self.root
+        (r/'app/be6500-permanent.abi').write_text('3\n')
+        (r/'app/web/cgi-bin').mkdir(parents=True)
+        (r/'app/web/cgi-bin/profile').write_bytes(self.files['web/cgi-bin/profile'])
+        (r/'base/.service-stopped').mkdir(mode=0o700)
+        (r/'running').unlink()
+        (r/'retire.sh').write_text((r/'run.sh').read_text().split('case "$1" in\n    init)')[0]+r"""
+private_dir() { [ -d "$1" ]; }
+sleep() { command sleep 0.015; }
+sync() { :; }
+mount_guard() { :; }
+read_release() { chosen=yes older=no; }
+rollback_or_uninstall() { echo rollback >>events; acquire_profile; }
+verify_stock() { [ -e verified ]; }
+uhttpd() { cp "$rescue/guard" "$rescue/accepted"; exec sleep 5; }
+transition_from_stock() {
+    [ ! -e "$state/local9/config.yaml" ] && [ -f "$state/local9/deleted" ] &&
+    acquire_profile && with_env profile_init && with_env managed_start && with_env profile_commit
+}
+edit_hook() { echo "$1" >>events; }
+retire delete
+""")
+        def run():
+            return subprocess.run(['busybox','ash','retire.sh'],cwd=r,timeout=10,capture_output=True)
+        self.assertNotEqual(run().returncode,0)
+        self.assertEqual((r/'state/local9/config.yaml').read_text(),TEMPLATE)
+        (r/'verified').touch()
+        result=run()
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertTrue((r/'events').read_text().endswith('start\nadd\n'))
+        self.assertEqual((r/'state/local9/config.yaml').read_text(),TEMPLATE)
+
+    def test_rules(self):
+        extra="rule-providers:\n  custom:\n    type: http\n    behavior: domain\n    path: ./ruleset/custom.yaml\n    url: https://example.org/file\n"
+        self.call("upload-config",NEXT+extra.replace('ruleset/','ruleset/../'),21)
+        self.call("upload-config",NEXT+extra)
+        self.call("init")
+        self.assertIn('custom.yaml',json.loads(self.call('export'))['template'])
 
     def test_invalid(self):
         for body in (NEXT.replace('208/32,DIRECT','208/32,AI'),NEXT.replace('7890','9990'),NEXT.replace('fleet:','fleet: {}'),
@@ -131,7 +222,7 @@ esac
                      NEXT+'\x00',NEXT+'secret: bad\n',NEXT.replace(':1053',':1001')):
             self.call("upload-config",body,21)
         self.call("upload-config",NEXT,21,9999)
-        self.call("upload-config",NEXT.replace("name: AI","name: Other"),24)
+
         (self.root/"invalid").touch()
         self.call("upload-config",NEXT,21)
         self.assertEqual((self.root/"events").read_text(),"start\n")
@@ -142,7 +233,7 @@ esac
             (r/flag).touch()
             self.call('upload-config',NEXT,28)
             self.assertEqual((r/"run/config.yaml").read_text(),BASE)
-            self.assertEqual((r/"state/profiles/active").read_text(),'a\n')
+            self.assertEqual((r/"state/local9/config.yaml").read_text(),TEMPLATE)
             (r/flag).unlink()
         (r/'reject_all').touch()
         self.call('upload-config',NEXT,29)
@@ -152,10 +243,11 @@ esac
         r=self.root
         url='https://example.invalid/other?foo=bar&x=1\n'
         self.call('set-subscription','http://invalid.test/feed\n',21)
-        (r/'mock-provider').write_text('proxies:\n  - name: other\n')
-        self.call('set-subscription',url,25)
-        (r/'mock-provider').write_text('proxies:\n  - {name: "LA 1", type: ss}\n')
+
+        self.assertFalse((r/'state/local9/config.yaml.new').exists())
+
         self.call('set-subscription',url)
+        self.assertFalse((r/'unwanted-download').exists())
         active=(r/'run/config.yaml').read_text()
         self.assertIn(url.strip(),active)
         self.assertIn('providers/fleet-',active)

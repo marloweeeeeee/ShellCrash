@@ -21,25 +21,6 @@ if op=="receive" then
     write(arg[2],t)
     return
 end
-if op=="inspect" or op=="members" then
-    local data=read(arg[2],op=="inspect" and 262144 or 2097152)
-    local pins=arg[3]=="-" and {} or json.decode(read(arg[3],16384))
-    local names={}
-    local group=false
-    for l in data:gmatch("[^\r\n]+") do
-        if l:match("^[%w_-]+:") then group=l:match("^proxy%-groups:") end
-        if op=="members" or group then
-            local n=l:match('^%s*%-%s*{?%s*name%s*:%s*(.-)%s*$')
-            if n then
-                n=n:match('^"([^"]+)"') or n:match("^'([^']+)'") or n:match("^([^,}#]+)")
-                if n then names[n:gsub("%s+$","")]=true end
-            end
-        end
-    end
-    if op=="members" then assert(data:match("proxies%s*:") and next(names)) end
-    for g,n in pairs(pins) do assert(names[op=="inspect" and g or n]) end
-    return
-end
 if op=="fleet" then
     local f=json.decode(io.read("*a"))
     assert(f.name=="fleet" and type(f.proxies)=="table" and #f.proxies>0)
@@ -129,24 +110,31 @@ local function parse(t,split)
     return table.concat(out,"\n"),link,key,blocks
 end
 local source=read(arg[2],262144)
-local original,oldurl,key,base=parse(source,true)
+if op=="split" or op=="migrate" then
+    local original,oldurl,key=parse(source,true)
+    if op=="split" then write(arg[3],oldurl.."\n")
+    else
+        assert(#arg[4]==64 and arg[4]:match("^%x+$"))
+        write(arg[3],json.encode({secret=key or "",cache=arg[4]}))
+    end
+    return
+end
+local meta=json.decode(read(op=="render" and arg[7] or arg[5],262144))
+local key=meta.secret
+assert(type(key)=="string" and key:match("^[%w%._~%+/%-=]*$"))
+assert(type(meta.cache)=="string" and #meta.cache==64 and meta.cache:match("^%x+$"))
+local _,_,_,base=parse(source,false)
 local function render(t,url)
     local s=once(t,marker,urlok(url))
     if key and key~="" then s=once(s,keymark,key) end
     return s
-end
-assert(render(original,oldurl)==source)
-if op=="split" then
-    write(arg[3],original)
-    write(arg[4],oldurl.."\n")
-    return
 end
 local template=read(arg[3],262144)
 local url=urlok(assert(read(arg[4],4096):match("^([^\n]+)\n$")))
 local _,_,_,blocks=parse(template,false)
 -- Freeze privileged sections to their reviewed migration values. Reject
 -- aliases, alternate keys and new control surfaces in replacement files.
-local editable={rules=true,["proxy-groups"]=true,sniffer=true,dns=true}
+local editable={rules=true,["proxy-groups"]=true,sniffer=true,dns=true,["rule-providers"]=true,["log-level"]=true,["tcp-concurrent"]=true,["unified-delay"]=true,["geodata-mode"]=true}
 for name,v in pairs(base) do
     if not editable[name] then assert(blocks[name]==v) end
 end
@@ -173,12 +161,26 @@ for _,domain in ipairs({"www.caltech.edu","+.googlevideo.com"}) do
         assert((blocks.sniffer or ""):find(domain,1,true))
     end
 end
+if blocks["rule-providers"] and blocks["rule-providers"]~=base["rule-providers"] then
+    local used={}
+    for l in blocks["rule-providers"]:gmatch("[^\n]+") do
+        local k,v=l:match("^ +([%w_.%-]+):%s*(.*)$")
+        if k=="path" then
+            local path=scalar(v)
+            assert(path:match("^%./ruleset/[%w_%-][%w_.%-]*$") and not used[path])
+            used[path]=true
+        elseif k=="url" then urlok(scalar(v))
+        elseif k=="type" then assert(scalar(v)=="http")
+        elseif k then assert(v=="" or v:match("^#") or k=="behavior" or k=="format" or k=="interval" or k=="proxy")
+        else assert(l:match("^rule%-providers:%s*$") or l:match("^%s*#") or l:match("^%s*$")) end
+    end
+end
 if blocks.dns~=base.dns then
     local function listen(v) return v and v:match("\n +listen:([^\n]*)") end
     assert(listen(base.dns) and listen(blocks.dns)==listen(base.dns))
 end
 if op=="export" then
-    assert(not template:find(oldurl,1,true) and not template:find(url,1,true))
+    assert(not template:find(url,1,true))
     assert(not (key and #key>0 and template:gsub(keymark,""):find(key,1,true)))
     assert((not blocks.proxies or blocks.proxies:match("^proxies:%s*%[%]%s*$")) and not blocks.authentication and not blocks["private-key"])
     for l in template:gmatch("[^\r\n]+") do
@@ -193,7 +195,7 @@ elseif op=="render" then
     assert(#yaml<=262144)
     -- Different feeds must never reuse each other's warm cache. Keep the
     -- original path for the migrated feed, including on a failed replacement.
-    if url~=oldurl then
+    if arg[6]~=meta.cache then
         local hash=assert(arg[6])
         assert(#hash==64 and hash:match("^%x+$"))
         local inside,fleet,path=false,false,false

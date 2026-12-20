@@ -188,7 +188,7 @@ footer{justify-content:flex-end}
 #sheet-actions .button{min-width:0}
 
 /* Pine wide layout. Keep the same breakpoint as layout() in app.js. */
-.hardware,.service{display:none}
+.hardware{display:none}
 @media(min-width:720px){
  main{display:grid;width:100%;max-width:1192px;padding:3vh max(20px,2.1vw,env(safe-area-inset-left)) 16px;
   grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);column-gap:clamp(16px,2.35vw,36px)}
@@ -197,7 +197,7 @@ footer{justify-content:flex-end}
  #overview>header{height:64px;margin:0 0 22px;border-bottom:1px solid var(--line);padding-bottom:14px}
  .hardware{display:block;font-size:13px;color:var(--muted);padding-left:18px;margin:0 auto 0 18px;border-left:1px solid var(--line)}
  .brand{margin-right:0;font-size:16px}
- [data-tab],#manage header,#manage h1,.compact-service{display:none}
+ [data-tab],#manage header,#manage h1{display:none}
  .hero{padding:30px 22px 22px}
  .land{height:202px;top:-4px;right:-2%}
  .intro{margin:0 8px 44px}
@@ -218,12 +218,7 @@ footer{justify-content:flex-end}
  #manage .list:first-of-type .row{min-height:52px}
  #manage .value{font-size:15px}
  #manage .detail{margin-top:4px}
- .service,.advance{background:var(--card);border:1px solid var(--line);border-radius:16px;margin-top:14px;padding:0 19px;min-height:59px;font-size:15px}
- .service{display:flex;align-items:center;gap:10px}
- .service strong{margin-right:auto}
- .service button{font-size:14px;background:var(--track);color:var(--ink);border-radius:9px;padding:6px 17px}
- .service button:last-child{color:#ba5039;background:transparent}
- html[data-theme=dark] .service button:last-child{color:#ffa48d}
+ .advance{background:var(--card);border:1px solid var(--line);border-radius:16px;margin-top:14px;padding:0 19px;min-height:59px;font-size:15px}
  summary{display:flex;align-items:center;justify-content:space-between;min-height:56px}
  summary::-webkit-details-marker{display:none}
  summary::after{content:'＋';color:var(--muted)}
@@ -237,8 +232,6 @@ footer{justify-content:flex-end}
  #groups .pinTarget{width:56px}
  #groups .row,#manage .row{padding-right:12px}
  #manage .row{padding-left:12px}
- .service{gap:6px;padding-inline:12px}
- .service button{padding-inline:12px;min-height:44px}
  #manage .link{flex:none}
 }
 @media(min-width:720px) and (max-height:820px){
@@ -251,7 +244,7 @@ footer{justify-content:flex-end}
  #groups{gap:6px}
  #groups .row{min-height:64px;padding-block:7px}
  #manage .row,#manage .list:first-of-type .row{min-height:44px;padding-block:8px}
- .service,.advance{margin-top:10px;min-height:50px}
+ .advance{margin-top:10px;min-height:50px}
  summary{min-height:48px;padding-block:10px}
 }
 .rules-row{display:flex;align-items:stretch}
@@ -263,3 +256,5 @@ footer{justify-content:flex-end}
 .feed-edit[open] summary .link{display:none}
 #manage .advance>button{width:100%;min-height:52px;padding:12px 0;text-align:left}
 #manage .advance .row{justify-content:space-between}
+.advance>button.danger{color:#ba5039}
+html[data-theme=dark] .advance>button.danger{color:#ffa48d}
