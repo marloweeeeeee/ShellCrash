@@ -1,6 +1,6 @@
 # LAOBAI HOME
 
-BE6500 Pro 永久预览，ABI 3。保留原版、独立本地模板、现有内核、电视绕过与自愈路径。面板仅用于可信局域网，沿用 192.168.31.1:9998、回环、来源和请求类型限制。无密码，禁止公网暴露。
+BE6500 Pro 永久预览，ABI 3。保留原版、独立本地模板、现有内核与自愈路径。面板仅用于可信局域网，沿用 192.168.31.1:9998、回环、来源和请求类型限制。无密码，禁止公网暴露。
 
 ## 构建和升级
 
@@ -10,7 +10,7 @@ BE6500 Pro 永久预览，ABI 3。保留原版、独立本地模板、现有内�
 
 面板和托管版 menu.sh -s 统一调用 permanent.sh service start|stop|restart。生命周期锁和配置锁按序获取。手动停止确认进程退出后，在本次挂载的 tmpfs 创建 .service-stopped 目录。自愈跳过，配置应用、刷新、恢复暂停。停止期间不能依赖 AI 固定出口保护。启动或路由器重启后重新接管。启动失败会尝试清理未就绪服务，面板保留，需确认实际状态后重试。
 
-离线运行 sh be6500/test-service.sh、sh be6500/test-health.sh、node be6500/panel-v2/test-app.js 和 python3 -B be6500/test_panel_v2_build.py。单独约定维护窗口后再做真机启停验收，暂停依赖固定出口的客户端。检查停止后面板可用、跨一次健康周期仍停服，启动和重启后确认 DNS、代理、原 AI pin 及电视 MAC RETURN 规则位置。勿用真实故障做破坏性测试。
+离线运行 sh be6500/test-service.sh、sh be6500/test-health.sh、node be6500/panel-v2/test-app.js 和 python3 -B be6500/test_panel_v2_build.py。单独约定维护窗口后再做真机启停验收，暂停依赖固定出口的客户端。检查停止后面板可用、跨一次健康周期仍停服，启动和重启后确认 DNS、代理、原 AI pin 和统一透明代理。勿用真实故障做破坏性测试。
 
 ## 固定出口
 

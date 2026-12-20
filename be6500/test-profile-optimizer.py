@@ -17,7 +17,7 @@ sniffer:
     - www.caltech.edu
     - +.googlevideo.com
 rules:
-  - SRC-IP-CIDR,192.168.31.208/32,DIRECT
+  - SRC-IP-CIDR,192.0.2.0/24,DIRECT
   - DOMAIN,x.test,组
   - DOMAIN,x.test,组
   - RULE-SET,provider,组
@@ -30,7 +30,7 @@ class Profile(unittest.TestCase):
         self.assertEqual(len(changes), 4)
         self.assertEqual(opt(out), (out, []))
         self.assertIn("secret: '000012'", out)
-        self.assertIn('192.168.31.208/32,DIRECT', out)
+        self.assertIn('192.0.2.0/24,DIRECT', out)
         self.assertIn('RULE-SET,provider,组', out)
         self.assertFalse(yaml.safe_load(out)['sniffer']['force-dns-mapping'])
 

@@ -364,17 +364,9 @@ verify_stock() {
         owns_core "$live/CrashCore.raw" && [ -s "$runtime/crash_start_time" ] &&
         with_env stock_probe >/dev/null 2>&1
 }
-apply_tv_bypass() {
-    script=/data/other/tv-bypass.sh
-    regular "$script" && [ "$(readlink -f "$script")" = "$script" ] &&
-        [ "$(stat -c %u "$script")" = 0 ] || return 1
-    case "$(stat -c %a "$script")" in 600|640|644|700|750|755) ;; *) return 1 ;; esac
-    /bin/sh "$script" >/dev/null 2>&1
-}
 start_stock() {
     no_mount "$live" && no_mount "$live/configs/direct" && core_stopped || return 1
     restore >/dev/null 2>&1 && verify_stock || return 1
-    if ! apply_tv_bypass; then fail stock_healthy_tv_bypass_failed; return 1; fi
 }
 return_stock_if_needed() {
     if owned_app; then
@@ -435,7 +427,6 @@ start_candidate() {
         regular "$live/libs/local.lua" && with_env profile_init >/dev/null 2>&1 || return 1
     fi
     with_env managed_start >/dev/null 2>&1 && owns_core "$shared/CrashCore.raw" || return 1
-    if ! apply_tv_bypass; then fail managed_tv_bypass_failed; return 1; fi
     with_env restore >/dev/null 2>&1 || :
     if [ -e "$live/libs/local.lua" ]; then
         with_env profile_verify >/dev/null 2>&1 || return 1
@@ -582,7 +573,6 @@ rollback_or_uninstall() {
         return_stock_if_needed || return 1
     else
         verify_stock || return 1
-        if ! apply_tv_bypass; then fail stock_healthy_tv_bypass_failed; return 1; fi
     fi
     clear_marker || return 1
     if [ "$action" = uninstall ] && [ "${2:-}" = --purge ]; then
@@ -653,11 +643,11 @@ managed_service() {
     # direct_start waits for this launch's afstart marker. managed_start
     # also verifies the controller, listeners, tunnel and providers.
     if with_env managed_start >/dev/null 2>&1 && owns_core "$shared/CrashCore.raw" &&
-        apply_tv_bypass && [ "$(with_env health_probe)" = ok ]; then
+        [ "$(with_env health_probe)" = ok ]; then
         return 0
     fi
     # Keep the panel reachable for retry. Do not leave a half-ready core
-    # forwarding traffic without a verified TV bypass.
+    # forwarding traffic after a failed health probe.
     if owns_core "$shared/CrashCore.raw" || core_stopped; then
         stop_live && core_stopped && rm -f "$runtime/crash_start_time" || return 1
     fi
@@ -697,7 +687,7 @@ health_tick() {
         health_event restarting || :
         logger -t sc-health "restart: $reason" || :
         if with_env managed_start >/dev/null 2>&1 && owns_core "$shared/CrashCore.raw" &&
-            apply_tv_bypass && [ "$(with_env health_probe)" = ok ]; then
+            [ "$(with_env health_probe)" = ok ]; then
             health_event recovered || :
             with_env restore >/dev/null 2>&1 || :
             transition_pending=no
@@ -717,11 +707,11 @@ health_tick() {
     fi
 }
 
-# Caller owns both locks. Reuse the normal readiness gate, TV exception and
-# stock fallback. The old active index stays authoritative until commit.
+# Caller owns both locks. Keep readiness checks and stock fallback.
+# The current configuration stays authoritative until commit.
 profile_launch() {
     core_stopped && with_env managed_start >/dev/null 2>&1 &&
-        owns_core "$shared/CrashCore.raw" && apply_tv_bypass &&
+        owns_core "$shared/CrashCore.raw" &&
         [ "$(with_env health_probe)" = ok ] || return 1
     with_env restore >/dev/null 2>&1 || :
     with_env profile_verify >/dev/null 2>&1

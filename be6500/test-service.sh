@@ -36,7 +36,6 @@ with_env() {
         *) return 1 ;;
     esac
 }
-apply_tv_bypass() { echo tv >>events; [ ! -e tv_fail ]; }
 managed_service "$2"
 EOF
 cd "$root"
@@ -61,8 +60,8 @@ request start started
 [ ! -e .service-stopped ] && [ -e running ] || exit 1
 : >events
 request restart restarted
-[ "$(cat events)" = "$(printf 'stop\nmanaged_start\ntv\nhealth_probe')" ]
-for guard in unready tv_fail unhealthy; do
+[ "$(cat events)" = "$(printf 'stop\nmanaged_start\nhealth_probe')" ]
+for guard in unready unhealthy; do
     touch "$guard"; request restart failed
     [ ! -e running ] && [ ! -e runtime/crash_start_time ] || exit 1
     rm "$guard"; request start started

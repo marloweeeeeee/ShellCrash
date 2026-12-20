@@ -144,18 +144,6 @@ for name,v in pairs(blocks) do
         assert(not v:match("[ %[][%&%*!][%w_]") and not v:find("<<:",1,true))
     end
 end
--- Keep the reviewed TV rule and all higher-priority rules in place.
-local function prefix(v)
-    local last
-    for line in (v.."\n"):gmatch("([^\n]*)\n") do
-        if not line:match("^%s*#") and line:find("192.168.31.208",1,true) then
-            last=assert(v:find(line,1,true))+#line-1
-        end
-    end
-    return last and v:sub(1,last)
-end
-local tv=prefix(base.rules)
-if tv then assert(prefix(blocks.rules)==tv) end
 for _,domain in ipairs({"www.caltech.edu","+.googlevideo.com"}) do
     if (base.sniffer or ""):find(domain,1,true) then
         assert((blocks.sniffer or ""):find(domain,1,true))

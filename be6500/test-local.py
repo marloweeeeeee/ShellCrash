@@ -23,7 +23,6 @@ proxy-groups:
     type: select
     use: [fleet]
 rules:
-  - SRC-IP-CIDR,192.168.31.208/32,DIRECT
   - MATCH,AI
 """
 TEMPLATE = BASE.replace(FEED, "__FLEET_URL__").replace("private-demo-key","__CONTROLLER_SECRET__")
@@ -109,7 +108,6 @@ core_stopped() { [ ! -f running ]; }
 stop_live() { rm -f running; }
 write_marker() { :; }
 clear_marker() { :; }
-apply_tv_bypass() { echo tv >>events; }
 health_probe() { echo ok; }
 return_stock_if_needed() { echo stock >>events; }
 home=$PWD
@@ -178,7 +176,7 @@ esac
         self.assertEqual(json.loads(self.call('export'))['template'],NEXT)
         self.assertEqual((r/"state/direct/c/config.yaml").read_text(),BASE)
         self.assertEqual((r/"state/profiles/a.yaml").read_text(),TEMPLATE)
-        self.assertIn('tv',(r/'events').read_text())
+        self.assertGreaterEqual((r/'events').read_text().count('start'),3)
 
     def test_no_legacy(self):
         r=self.root
@@ -265,7 +263,7 @@ retire delete
         self.assertIn('custom.yaml',json.loads(self.call('export'))['template'])
 
     def test_invalid(self):
-        for body in (NEXT.replace('208/32,DIRECT','208/32,AI'),NEXT.replace('7890','9990'),NEXT.replace('fleet:','fleet: {}'),
+        for body in (NEXT.replace('7890','9990'),NEXT.replace('fleet:','fleet: {}'),
                      NEXT+'external-ui: /tmp\n',NEXT.replace('__FLEET_URL__',FEED),
                      NEXT+'\x00',NEXT+'secret: bad\n',NEXT.replace(':1053',':1001')):
             self.call("upload-config",body,21)

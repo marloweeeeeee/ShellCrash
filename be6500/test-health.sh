@@ -32,7 +32,6 @@ logger() { :; }
 storage() { :; }
 write_marker() { :; }
 clear_marker() { :; }
-apply_tv_bypass() { echo tv >>"$tmp/actions"; }
 return_stock_if_needed() { echo stock >>"$tmp/actions"; }
 with_env() {
     case "$1" in
@@ -55,7 +54,7 @@ mkdir "$profile_lock"; tick controller; rmdir "$profile_lock"
 tick controller; tick controller
 [ ! -e "$tmp/actions" ]
 tick controller
-[ "$(cat "$tmp/actions")" = "$(printf 'restart\ntv\nrestore')" ]
+[ "$(cat "$tmp/actions")" = "$(printf 'restart\nrestore')" ]
 tick dns; tick dns; tick dns
 tick dns; tick dns; tick dns
 [ "$(grep -c restart "$tmp/actions")" = 2 ]

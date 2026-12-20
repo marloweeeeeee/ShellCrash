@@ -22,3 +22,12 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 tar -xzf ../dist/release/runtime.tar.gz -C "$tmp" web/app.js
 PANEL_TEST_APP="$tmp/web/app.js" node panel-v2/test-app.js
+python3 -B - <<'PY'
+import re, tarfile
+legacy = re.compile(rb'tv[-_ ]?bypass|192\.168\.31\.20[89]\b|e0[:-]?3e[:-]?cb[:-]?67[:-]?89[:-]?80', re.I)
+for package in ('manager', 'runtime'):
+    with tarfile.open('../dist/release/' + package + '.tar.gz') as archive:
+        for member in archive:
+            if legacy.search(member.name.encode()) or (member.isfile() and legacy.search(archive.extractfile(member).read())):
+                raise SystemExit('legacy device bypass: ' + member.name)
+PY

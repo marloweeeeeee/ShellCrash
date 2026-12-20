@@ -18,7 +18,9 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 sed '$d' "$trial_src" > trial-functions
 . ./trial-functions
-sed '$d' "$script" > permanent-functions
+# Redirect even a regressed absolute hook into the private mount namespace.
+mkdir "$work/other"
+sed -e '$d' -e "s|/data/other/|$work/other/|g" "$script" > permanent-functions
 . ./permanent-functions
 home=$work/home
 state=$work/userdisk/state
@@ -40,7 +42,7 @@ printf 'fixture-original\n' >"$live/configs/authorized_keys"
 printf 'fixture-settings\n' >"$live/configs/ShellCrash.cfg"
 printf 'fixture-core\n' >"$live/CrashCore.raw"; chmod 700 "$live/CrashCore.raw"
 printf 'fixture-state\n' >"$direct/active"
-printf 'ORIGINAL_TV=1\nORIGINAL_OTHER=2\n' >"$hook"; chmod 750 "$hook"
+printf 'ORIGINAL_FIRST=1\nORIGINAL_OTHER=2\n' >"$hook"; chmod 750 "$hook"
 printf 'stock\n' > core
 printf '1\n' >"$runtime/crash_start_time"
 mount_guard() { return 0; }
@@ -98,14 +100,6 @@ with_env() {
             [ ! -e "$work/fail-$r" ] ;;
         capture|restore) return 0 ;;
     esac
-}
-apply_tv_bypass() {
-    if owned_direct; then
-        echo tv-managed >>events
-        [ ! -e "$work/fail-tv-managed" ]
-    else
-        verify_stock && echo tv-stock >>events && [ ! -e "$work/fail-tv-stock" ]
-    fi
 }
 panel_class() { if [ -e "$work/panel" ]; then echo owned; else echo absent; fi; }
 panel_port_clear() { [ ! -e "$work/panel" ]; }
@@ -208,10 +202,26 @@ locked_call transition_from_stock "$a"
 locked_call rollback_or_uninstall rollback ""
 verify_stock && [ -f "$direct/active" ] && [ ! -e "$work/purged" ]
 printf 'fixture-state\n' >"$direct/active"
-touch fail-tv-managed
+# Earlier upgrade and fallback ran with no hook. A retired executable
+# must not run on takeover or rollback, even on a read-only volume.
+probe="$work/other/tv-bypass.sh"
+printf '#!/bin/sh\ntouch "%s/called"\nexit 91\n' "$work" >"$probe"
+chmod 700 "$probe"
+for access in writable readonly; do
+    if [ "$access" = readonly ]; then
+        mount -o bind "$work/other" "$work/other"
+        mount -o remount,bind,ro "$work/other" "$work/other"
+        if touch "$work/other/check" 2>/dev/null; then exit 1; fi
+    fi
+    locked_call transition_from_stock "$a"
+    owned_direct && owns_core "$shared/CrashCore.raw"
+    locked_call rollback_or_uninstall rollback ""
+    verify_stock && [ ! -e "$work/called" ] && [ -x "$probe" ] || exit 1
+done
+umount "$work/other"
+touch "fail-$a"
 if locked_call transition_from_stock "$a"; then exit 1; fi
-verify_stock && [ -f "$direct/active" ] && [ ! -e panel ]
-grep -Fxq tv-stock events
+verify_stock && [ -f "$direct/active" ] && [ ! -e panel ] && [ ! -e "$work/called" ] || exit 1
 edit_hook add
 touch "$home/releases/unrelated"
 if locked_call rollback_or_uninstall uninstall --purge; then exit 1; fi
@@ -221,7 +231,7 @@ mkdir "$state/snapshot"; touch "$state/snapshot/unrelated"
 locked_call rollback_or_uninstall uninstall --purge
 verify_stock && [ ! -e "$direct/active" ] && [ -s "$work/purged" ]
 [ -f "$state/snapshot/unrelated" ] && [ ! -e "$choice" ] && [ -z "$(ls -A "$home/releases")" ]
-[ "$(cat "$hook")" = "$(printf 'ORIGINAL_TV=1\nORIGINAL_OTHER=2')" ]
+[ "$(cat "$hook")" = "$(printf 'ORIGINAL_FIRST=1\nORIGINAL_OTHER=2')" ]
 [ "$(cat "$live/configs/authorized_keys")" = fixture-original ]
 [ "$(stat -c %a "$hook")" = 750 ]
 [ ! -e "$work/od.called" ]
