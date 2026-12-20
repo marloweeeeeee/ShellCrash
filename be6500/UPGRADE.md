@@ -66,7 +66,7 @@ cmp -s "$d/out" /tmp/ShellCrash/config.yaml
 ```
 
 3. 检查 /data/userdisk 可用空间至少 1100 KiB。管理包先解到私有临时目录，核验后先替换 permanent-slots.sh 再替换 permanent.sh，每个文件以 root 私有权限同目录原子替换。新版管理器支持 ABI 1/2/3，旧管理器不能启动 ABI 3。不得重跑 trial 或 provision。
-4. 在 /data/shellcrash-be6500 核实 sh permanent.sh status。程序三槽满时只 discard 已退役包。SHA 设为已核实的 runtime.tar.gz 完整 SHA-256。执行 sh permanent.sh stage /tmp/runtime.tar.gz "$SHA"，成功后执行 sh permanent.sh upgrade "$SHA"。
+4. 在 /data/shellcrash-be6500 核实 sh permanent.sh status。新版管理器在 upgrade 或 activate 成功并记录回退版本后，自动保留当前和上一运行包。启动和升级失败时不清理。若出现 cleanup_skipped 或失败包占满第三槽，核对 status 后仅对已退役包执行 discard。SHA 设为已核实的 runtime.tar.gz 完整 SHA-256。执行 sh permanent.sh stage /tmp/runtime.tar.gz "$SHA"，成功后执行 sh permanent.sh upgrade "$SHA"。
 5. 核实 managed、选中包摘要、面板构建、分组选择、订阅数量、全屋分流、自愈、DNS 与代理连通。首次迁移后 state/local9 应有 config.yaml、subscription.url、private.json（均为 600）。检查生效配置与升级前一致，不输出内容。不得在生产设备上挪走旧目录做隔离测试。
 6. 失败先看 status，已自动恢复时停止操作。需要降级且仍托管时用新版管理器 upgrade 回保留的 v0.8 摘要，保留新版管理器，切勿覆盖为旧版。降级读取旧数据，两版配置不双向同步。紧急执行 sh permanent.sh rollback 会退出托管并移除开机入口。
 

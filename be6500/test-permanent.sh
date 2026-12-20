@@ -193,6 +193,16 @@ clear_marker
 rm "fail-$a"
 touch nopanel
 locked_call transition_from_stock "$a"
+rm "fail-$b"
+c=$(artifact c)
+touch "fail-$c"
+if locked_call upgrade "$c"; then exit 1; fi
+[ -f "$home/releases/$b/runtime.tar.gz" ] || exit 1
+rm "fail-$c"
+locked_call upgrade "$b"
+[ ! -e "$home/releases/$c" ] || exit 1
+read_release && [ "$chosen" = "$b" ] && [ "$older" = "$a" ] || exit 1
+locked_call upgrade "$a"
 owned_direct && owns_core "$shared/CrashCore.raw" && [ ! -e panel ]
 write_marker pending
 if (profile_ours=yes; transition_pending=yes; interrupt_transition); then exit 1; fi

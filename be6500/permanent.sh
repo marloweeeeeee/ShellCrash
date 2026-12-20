@@ -506,6 +506,15 @@ show_status() {
         awk 'NR<=12 && /^[a-z_]+=[a-z0-9_]+$/ {print "boot_"$0}' "$boot_once/result"
     fi
 }
+prune_releases() (
+    read_release && [ -n "$older" ] || return 0
+    for dir in "$home/releases"/*; do
+        id=${dir##*/}
+        valid_digest "$id" || continue
+        [ "$id" != "$chosen" ] && [ "$id" != "$older" ] || continue
+        discard_archive "$id" || echo "cleanup_skipped=$id" >&2
+    done
+)
 transition_from_stock() {
     requested=$1
     verify_stock && [ "$(panel_class)" = absent ] && panel_port_clear &&
@@ -538,6 +547,7 @@ upgrade() {
     detach_managed || { fail old_managed_stop_incomplete; return 1; }
     if start_candidate "$requested" && write_release "$requested" "$last_good"; then
         clear_marker || printf 'marker=retained_automatic_retry_will_skip\n' >&2
+        prune_releases
         printf 'permanent=upgrade_healthy\n'
         return 0
     fi
@@ -910,7 +920,7 @@ run() {
                 read_release || return 1
                 [ "$chosen" = "$2" ] && previous_choice=$older || previous_choice=$chosen
             fi
-            transition_from_stock "$2" ;;
+            transition_from_stock "$2" && prune_releases ;;
         install)
             owned_direct && read_release && [ "$(active_digest)" = "$chosen" ] &&
                 owns_core "$shared/CrashCore.raw" && with_env managed_ready >/dev/null 2>&1 &&
