@@ -61,7 +61,27 @@ class Profiles(unittest.TestCase):
         (r/"app/configs/command.env").touch()
         (r/"app/configs/ShellCrash.cfg").write_text("redir_mod=Mix\nfirewall_area=1\nfirewall_mod=iptables\ncrashcore=meta\nfwmark=7892\n")
         (r/"app/libs/get_config.sh").write_bytes(self.files['libs/get_config.sh'])
-        (r/"app/start.sh").touch()
+        # Exercise the packaged boot path through the core link and YAML copy.
+        # Stop at the platform-only CN-IP/user/module work, never touch host /etc.
+        (r/"app/starts").mkdir()
+        (r/"app/.trial").touch()
+        (r/"app/configs/command.env").write_text("COMMAND=fixture\n")
+        for lib in ("logger.sh","check_cmd.sh"):
+            (r/"app/libs"/lib).touch()
+        bf=self.files["starts/bfstart.sh"].decode()
+        prefix,cut,_=bf.partition("#检查下载cnip")
+        self.assertTrue(cut and "direct_select boot" in prefix and "direct.yaml" in prefix)
+        (r/"app/starts/bfstart.sh").write_text(prefix+"exit 0\n")
+        (r/"app/start.sh").write_text(r"""#!/bin/sh
+export CRASHDIR=$PWD/app
+busybox ash "$CRASHDIR/starts/bfstart.sh" || exit 1
+[ "$PWD/run/CrashCore" -ef "$CRASHDIR/CrashCore.raw" ] || exit 1
+echo start >>events
+touch running
+[ ! -f reject_all ] && { [ ! -f reject ] || [ ! -e run/direct.lock/pending ]; } || exit 1
+echo 123 >run/crash_start_time
+""")
+        (r/"app/start.sh").chmod(0o700)
         (r/"app/CrashCore.raw").write_text("#!/bin/sh\necho test >>checks\n[ ! -e invalid ]\n")
         (r/"app/CrashCore.raw").chmod(0o700)
         manager=(HERE/"permanent.sh").read_text().rsplit('run "$@"',1)[0]
@@ -70,12 +90,7 @@ class Profiles(unittest.TestCase):
             f.write(r"""
 permanent_slots() { [ ! -f no_volume ]; }
 direct_ready() { [ ! -e offline ]; }
-direct_start() {
-    direct_select boot && cp "$core_config" "$TMPDIR/config.yaml" || return 1
-    echo start >>events
-    touch running
-    [ ! -f reject_all ] && { [ ! -f reject ] || [ ! -e "$p_lock/pending" ]; }
-}
+pidof() { [ "$1" = CrashCore ] && [ -f running ]; }
 profile_verify() { [ ! -f fail_verify ] || [ ! -f "$TMPDIR/direct.lock/pending" ]; }
 curl() { echo unexpected >>unwanted-download; return 1; }
 sync() { :; }
@@ -115,6 +130,39 @@ esac
         self.assertNotIn(FEED,p.stdout+p.stderr)
         self.assertFalse((self.root/"run/direct.lock").exists())
         return p.stdout
+
+    def test_retry_partial_migration(self):
+        r=self.root
+        local=r/"state/local9"
+        for name in ("config.yaml","subscription.url","private.json"):
+            (local/name).unlink()
+            (local/(name+".new")).write_text("stale")
+        (r/"reject").touch()
+        self.call("init",rc=1)
+        self.assertEqual(sorted(p.name for p in local.iterdir()),
+                         ["config.yaml.new","private.json.new","subscription.url.new"])
+        (r/"reject").unlink()
+        self.call("init")
+        self.assertEqual((r/"run/config.yaml").read_text(),BASE)
+        self.assertEqual((local/"config.yaml").read_text(),TEMPLATE)
+        self.assertEqual(sorted(p.name for p in local.iterdir()),
+                         ["config.yaml","private.json","subscription.url"])
+        self.assertFalse(list((r/"run").glob("local.*")))
+
+    def test_post_commit_firewall_gate(self):
+        # No v0.8 active index or pending file on a normal restart / reload.
+        r=self.root
+        fw=self.files["starts/fw_start.sh"].decode().split("#停止旧的IPv6")[0]
+        self.assertIn("direct_wait",fw)
+        with (r/"app/menus/6_core_config.sh").open("a") as f:
+            f.write('\ndirect_wait() { echo gate >>events; return 1; }\n')
+        proc=subprocess.run(["busybox","ash","-c","CRASHDIR=$PWD/app TMPDIR=$PWD/run\n"+fw],
+                            cwd=r,capture_output=True)
+        self.assertNotEqual(proc.returncode,0)
+        self.assertTrue((r/"app/.start_error").exists())
+        self.assertTrue((r/"events").read_text().endswith("gate\n"))
+        for stage in ("afstart","fw_start"):
+            self.assertNotIn(b"configs/direct/active",self.files["starts/"+stage+".sh"])
 
     def test_replace_and_reboot(self):
         r=self.root

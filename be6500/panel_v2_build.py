@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import permanent_build
 
+import textwrap
 import hashlib
 import json
 import os
@@ -90,14 +91,26 @@ def tune_runtime(files, src):
     for helper in ("web_save.sh", "web_restore.sh"):
         files["libs/" + helper] = (src / helper).read_bytes()
     bf = files["starts/bfstart.sh"].decode()
-    # Managed bundles require a direct slot. No legacy conversion or PAC.
+    # Managed bundles require a rendered local profile. No legacy conversion or PAC.
     a = bf.index("set_udp_buffer_limit() {")
     b = bf.index("#执行条件任务", a)
     bf = replace(bf, bf[a:b], '# Managed startup uses the local readiness gate.\n')
-    a = bf.index('elif echo "$crashcore"')
-    b = bf.index('#检查下载cnip', a)
-    bf = replace(bf, bf[a:b], 'else\n    exit 1\nfi\n')
+    # ABI 3 has no slot IDs. direct_select boot already produced a non-empty
+    # YAML. Keep preflight, shared-core check and atomic copy unconditional.
+    a = bf.index('if [ -n "$direct_slot" ]; then\n')
+    b = bf.index('elif echo "$crashcore"', a)
+    end = bf.index('#检查下载cnip', b)
+    shared = bf[bf.index('\n', a)+1:b]
+    bf = replace(bf, bf[a:end], textwrap.dedent(shared))
     files["starts/bfstart.sh"] = bf.encode()
+    # The bundle is managed-only. Reloads after commit have neither the old
+    # direct/active file nor a pending transaction. Always gate firewall setup.
+    gate = 'if [ -f "$CRASHDIR/configs/direct/active" ] || [ -s "$TMPDIR/direct.lock/pending" ]; then\n'
+    fw = files["starts/fw_start.sh"].decode()
+    a = fw.index(gate)
+    b = fw.index('\nfi\n', a)
+    files["starts/fw_start.sh"] = replace(fw, fw[a:b+4],
+        textwrap.dedent(fw[a+len(gate):b+1])).encode()
     for name in ("starts/singbox_check.sh", "starts/singbox_modify.sh",
                  "starts/singbox_config_check.sh", "menus/providers_singbox.sh",
                  "starts/check_network.sh", "starts/clash_check.sh",
@@ -105,6 +118,8 @@ def tune_runtime(files, src):
                  "singbox_providers.list"):
         del files[name]
     af = files["starts/afstart.sh"].decode()
+    af = replace(af, gate + '    test=direct\nelse\n    . "$CRASHDIR"/libs/start_wait.sh\nfi\n',
+                 'test=direct\n')
     # Do not report startup complete before applying the fresh selection plan.
     a = af.index('\t#还原面板配置')
     b = af.index('\t#推送日志', a)
@@ -162,8 +177,8 @@ def lean_runtime(files, src):
 
     bf = files["starts/bfstart.sh"].decode()
     bf = replace(bf, '. "$CRASHDIR"/starts/check_core.sh\n', '')
-    bf = replace(bf, '        check_core || exit 1', '        exit 1')
-    bf = replace(bf, '    direct_select boot || exit 1\n    cp', '    cp')
+    bf = replace(bf, '    check_core || exit 1', '    exit 1')
+    bf = replace(bf, 'direct_select boot || exit 1\ncp', 'cp')
     # direct_select supplies the YAML path. Load the downloader only for CN IP sets.
     bf = replace(bf, '. "$CRASHDIR"/libs/check_target.sh\n', '')
     helpers = ('. "$CRASHDIR"/libs/web_get_bin.sh\n'

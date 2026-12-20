@@ -45,7 +45,7 @@ class PanelV2Build(unittest.TestCase):
                         "dns_direct_domains.list", "servers.list"})
                     delta = {name for name in set(a.getnames()) & set(b.getnames())
                              if a.extractfile(name).read() != b.extractfile(name).read()}
-                    self.assertEqual(delta, {"be6500-permanent.abi", "panel.sh", "libs/get_config.sh", "menu.sh", "libs/set_cron.sh", "libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "be6500.version", "menus/6_core_config.sh",
+                    self.assertEqual(delta, {"be6500-permanent.abi", "panel.sh", "libs/get_config.sh", "menu.sh", "libs/set_cron.sh", "libs/web_save.sh", "libs/web_restore.sh", "start.sh", "starts/bfstart.sh", "starts/afstart.sh", "starts/fw_start.sh", "be6500.version", "menus/6_core_config.sh",
                                              "web/index.html", "web/style.css", "web/app.js",
                                              "web/cgi-bin/profile", "libs/nodes.lua"})
                     self.assertEqual(b.extractfile("be6500-permanent.abi").read(), b"3\n")
