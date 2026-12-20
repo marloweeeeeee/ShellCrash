@@ -175,6 +175,11 @@
             return name;
           });
         }
+        if (data.skipReasons !== undefined) {
+          if (!Array.isArray(data.skipReasons) || data.skipReasons.length!==result.skipped.length ||
+              !data.skipReasons.every(reason=>['unsupported','budget','blocked'].includes(reason))) throw fail('malformed');
+          result.skipReasons=data.skipReasons;
+        }
         return result;
       }
       case 'measure':
@@ -442,14 +447,9 @@
         (win.setTimeout || setTimeout)(() => $('toast').hidden = true, 1850);
     }
     const fmtTime = n => n ? new Date(n * 1000).toLocaleString('zh-CN', { hour12: false }) : '暂无记录';
-    const groupOrder = ['🚀 默认','🤖 AI','🎬 流媒体','📲 Telegram','🎮 游戏'];
     function visibleGroups() {
       // Unknown mode is not an assumption of rule mode: show what the API returned.
-      return groups.filter(g => g.name !== 'GLOBAL' || currentMode == null || currentMode === 'global')
-        .slice().sort((a,b) => {
-          const ia = groupOrder.indexOf(a.name), ib = groupOrder.indexOf(b.name);
-          return (ia < 0 ? groupOrder.length : ia) - (ib < 0 ? groupOrder.length : ib);
-        });
+      return groups.filter(g => g.name !== 'GLOBAL' || currentMode == null || currentMode === 'global');
     }
     function delayText(v) {
       return v?.waiting ? '测试中…' : v?.error ? '未测得' : v?.delay != null ? v.delay + ' ms' : '';
@@ -873,7 +873,7 @@
         const title = el('p','');
         title.append(el('strong','',rule.name));
         row.append(title, el('p','detail',rule.ruleCount + ' 条规则 · ' +
-          (rule.updatable ? '可独立更新' : '不会更新') + ' · 更新时间：' +
+          (rule.updatable ? '可独立更新' : '非 HTTP 来源，无需拉取') + ' · 更新时间：' +
           fmtTime(Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : null)));
         list.append(row);
       }
@@ -913,6 +913,13 @@
         const details = Object.entries(ruleOutcomes).map(([key,label]) =>
           el('p','detail',label + ' ' + result[key].length + ' 项' +
             (result[key].length ? '：' + result[key].join('、') : '')));
+        for (const [why,label] of Object.entries({
+          unsupported:'非 HTTP 来源，无需拉取',budget:'剩余时间不足，下次优先更新',
+          blocked:'前一项结果未确认，已暂停后续请求'
+        })) {
+          const names=result.skipped.filter((_,i)=>result.skipReasons?.[i]===why);
+          if(names.length) details.push(el('p','detail',label+'：'+names.join('、')));
+        }
         try {
           const rules = await readRules(); // Status read only, never reissue the update.
           details.push(...ruleDetails(rules));

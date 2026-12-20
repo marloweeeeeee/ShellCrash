@@ -18,7 +18,7 @@ const ruleList = [
   { name:'自定义', updatedAt:'0001-01-01T00:00:00Z', ruleCount:11, updatable:false },
   { name:'特殊业务', updatedAt:'2026-12-18T06:12:10Z', ruleCount:31, updatable:true }
 ];
-const updatedRules = {updated:['国内站点'], failed:['流媒体'], skipped:['自定义'], uncertain:['特殊业务']};
+const updatedRules = {updated:['国内站点'], failed:['流媒体'], skipped:['自定义'], skipReasons:['unsupported'], uncertain:['特殊业务']};
 const alpha = {current:'alpha-7b88c8', channel:'alpha', official:'alpha-7b88c9', status:'alpha_different'};
 
 async function transport() {
@@ -521,7 +521,7 @@ async function ui() {
   assert.equal(calls.filter(x=>x[0]==='update-rules').length,1);
   assert.ok(!calls.some(x=>x[0]==='refresh'),'rule updates never synchronize the subscription');
   assert.match(ids['sheet-note'].textContent,/未确认.*不会自动重试/);
-  for (const line of ['已更新 1 项：国内站点','失败 1 项：流媒体','已跳过 1 项：自定义','结果未确认 1 项：特殊业务'])
+  for (const line of ['已更新 1 项：国内站点','失败 1 项：流媒体','已跳过 1 项：自定义','非 HTTP 来源，无需拉取：自定义','结果未确认 1 项：特殊业务'])
     assert.ok(ids['sheet-content'].all().some(x=>x.textContent===line),line);
   ids.close.click();
   supported=true;

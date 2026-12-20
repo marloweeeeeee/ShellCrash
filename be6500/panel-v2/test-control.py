@@ -44,7 +44,7 @@ if resource.startswith("providers/rules"):
     tail = resource[len("providers/rules/"):]
     assert "/" not in tail
     provider = providers[unquote(tail)]
-    assert provider["vehicleType"] == "HTTP" and provider["format"] == "MrsRule"
+    assert provider["vehicleType"] == "HTTP"
     if provider.get("mock_status") == "timeout":
         sys.exit(28)
     print(provider.get("mock_status", 204), end="")
@@ -78,6 +78,7 @@ class Control(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
+        (self.dir/"configs").mkdir()
         (self.dir/"libs").mkdir()
         shutil.copyfile(SRC/"control.lua", self.dir/"libs/panel-v2-control.lua")
         curl = self.dir/"curl"
@@ -95,7 +96,9 @@ CRASHDIR=$SC_TEST_DIR
 db_port=$SC_PORT
 secret=$SC_SECRET
 direct_now() {
-    if [ "${SC_BUDGET:-}" = low ] && [ -f "$SC_TEST_DIR/clock" ]; then
+    if [ "${SC_BUDGET:-}" = partial ] && grep -qs '^PUT ' "$SC_TEST_DIR/calls"; then
+        echo 151
+    elif [ "${SC_BUDGET:-}" = low ] && [ -f "$SC_TEST_DIR/clock" ]; then
         echo 151
     else
         : > "$SC_TEST_DIR/clock"
@@ -174,7 +177,7 @@ permanent_panel_control "$2"
         result=self.run_control("rules")
         self.assertEqual(result.returncode,0,result.stderr)
         out=json.loads(result.stdout)["rules"]
-        self.assertEqual({v["name"] for v in out if v["updatable"]},{"HTTP mrs"})
+        self.assertEqual({v["name"] for v in out if v["updatable"]},{"HTTP mrs","yaml"})
         for item in out:
             self.assertEqual(set(item),{"name","ruleCount","updatedAt","updatable"})
         self.assertNotIn("fixture.invalid",result.stdout)
@@ -189,7 +192,7 @@ permanent_panel_control "$2"
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertEqual(json.loads(result.stdout),{"updated":["01组 /?%","03 ok"],
             "failed":["02 failure"],"uncertain":["04 timeout"],
-            "skipped":["05 not tried","06 file","07 text"]})
+            "skipped":["05 not tried","06 file","07 text"],"skipReasons":["blocked","unsupported","blocked"]})
         self.assertEqual(self.calls(),["GET providers/rules",
             "PUT providers/rules/01%E7%BB%84%20%2F%3F%25", "PUT providers/rules/02%20failure",
             "PUT providers/rules/03%20ok", "PUT providers/rules/04%20timeout"])
@@ -197,20 +200,38 @@ permanent_panel_control "$2"
     def test_unexpected_200_not_a_success_and_no_retry(self):
         self.fixture_providers({"A":{"mock_status":200}, "B":{}})
         r=self.run_control("update-rules")
-        self.assertEqual(json.loads(r.stdout),{"updated":[],"failed":[],"uncertain":["A"],"skipped":["B"]})
+        self.assertEqual(json.loads(r.stdout),{"updated":[],"failed":[],"uncertain":["A"],"skipped":["B"],"skipReasons":["blocked"]})
         self.assertEqual(self.calls(),["GET providers/rules","PUT providers/rules/A"])
 
     def test_rule_budget_limit_does_not_start_unbounded_requests(self):
-        self.fixture_providers({f"{n:02}":{} for n in range(17)})
+        names=[f"{n:02}" for n in range(32)]
+        self.fixture_providers({name:{"format":["MrsRule","YamlRule","TextRule"][i%3]} for i,name in enumerate(names)})
         r=self.run_control("update-rules")
-        self.assertEqual(json.loads(r.stdout)["skipped"], ["16"])
-        self.assertEqual(len(self.calls()),17)
+        self.assertEqual(json.loads(r.stdout)["updated"],names)
+        self.assertEqual(json.loads(r.stdout)["skipped"],[])
+        self.assertEqual(self.calls(),["GET providers/rules"]+["PUT providers/rules/"+n for n in names])
         (self.dir/"calls").unlink()
         self.env["SC_BUDGET"]="low"
         (self.dir/"clock").unlink()
         r=self.run_control("update-rules")
-        self.assertEqual(len(json.loads(r.stdout)["skipped"]),17)
+        self.assertEqual(json.loads(r.stdout)["skipReasons"],["budget"]*32)
         self.assertEqual(self.calls(),["GET providers/rules"])
+
+    def test_resume_after_budget(self):
+        self.fixture_providers({name:{} for name in "ABCD"})
+        self.env["SC_BUDGET"]="partial"
+        r=json.loads(self.run_control("update-rules").stdout)
+        self.assertEqual(r["updated"],["A"])
+        self.assertEqual(r["skipReasons"],["budget"]*3)
+        del self.env["SC_BUDGET"]
+        self.assertEqual(json.loads(self.run_control("update-rules").stdout)["updated"],list("BCDA"))
+
+    def test_resume_after_uncertain_request(self):
+        self.fixture_providers({"A":{},"B":{"mock_status":"timeout"},"C":{},"D":{}})
+        self.assertEqual(json.loads(self.run_control("update-rules").stdout)["skipped"],["C","D"])
+        self.fixture_providers({name:{} for name in "ABCD"})
+        self.assertEqual(json.loads(self.run_control("update-rules").stdout)["updated"],list("CDAB"))
+        self.assertFalse((self.dir/"configs/.rules-next").exists())
 
     def test_unsafe_provider_name_or_lock_rejected_without_put(self):
         self.fixture_providers({"..":{}})
@@ -247,7 +268,7 @@ case "$2" in
     core-version) echo '{"version":"v1.19.17"}' ;;
     core-check) echo '{"current":"v1.19.17","channel":"stable","official":"v1.19.18","status":"update_available"}' ;;
     rules) echo '{"rules":[]}' ;;
-    update-rules) echo '{"updated":["one"],"failed":[],"skipped":["two"],"uncertain":[]}' ;;
+    update-rules) echo '{"updated":["one"],"failed":[],"skipped":["two"],"skipReasons":["budget"],"uncertain":[]}' ;;
     select) echo '{"result":"selected_not_saved"}' ;;
     *) exit 2 ;;
 esac
@@ -293,7 +314,7 @@ esac
         self.assertEqual(self.call("set-mode","global\n"),(200,{"mode":"global"}))
         self.assertEqual(self.call("select","a\nb\n"),(200,{"result":"selected_not_saved"}))
         self.assertEqual(self.call("rules"),(200,{"rules":[]}))
-        self.assertEqual(self.call("update-rules"),(200,{"updated":["one"],"failed":[],"skipped":["two"],"uncertain":[]}))
+        self.assertEqual(self.call("update-rules"),(200,{"updated":["one"],"failed":[],"skipped":["two"],"skipReasons":["budget"],"uncertain":[]}))
 
     def test_wrong_body_and_origin_guard(self):
         for payload in ("","global","Global\n","global\n\n","global\nextra","global\0\n"):

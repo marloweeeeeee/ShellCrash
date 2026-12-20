@@ -84,6 +84,36 @@ esac
         self.assertEqual(r.returncode==0,ok,(op,r.stdout,r.stderr))
         if ok and r.stdout.strip(): return json.loads(r.stdout)
 
+    def test_runtime_group_order(self):
+        names=['🚀 默认','🤖 AI','🎮 游戏','新增 #1','GLOBAL','自动','隐藏']
+        providers={n:dict(type='Selector',now='LA',all=['LA']) for n in names}
+        providers['自动']['type']='URLTest'
+        providers['隐藏']['hidden']=True
+        (self.root/'inventory').write_text(json.dumps({'proxies':providers}))
+        cfg=self.root/'tmp/config.yaml'
+        cfg.write_text("""proxy-providers:
+  fleet:
+    name: 🚀 默认
+proxy-groups:
+  - name: 🎮 游戏
+    proxies:
+      - name: 🚀 默认
+  - name: '新增 #1' # comment
+  - type: select
+    name: "🤖 AI"
+  - {name: 🚀 默认, type: select}
+rules:
+  - MATCH,DIRECT
+""")
+        def order(op='overview'):
+            return [g['name'] for g in self.call(op)['groups']]
+        self.assertEqual(order(),[names[2],names[3],names[1],names[0],'GLOBAL'])
+        self.assertEqual(order('groups'),order())
+        cfg.write_text("proxy-groups:\n- name: 🤖 AI\n- name: 🚀 默认\n")
+        self.assertEqual(order()[:2], [names[1],names[0]])
+        cfg.unlink()
+        self.assertEqual(order(),sorted(names[:4])+['GLOBAL'])
+
     def test_lock_and_boot(self):
         self.assertEqual(self.call('overview')['pins'],{})
         self.call('pin','AI\nTokyo\n',False)

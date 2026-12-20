@@ -48,20 +48,25 @@ permanent_panel_controller() (
 )
 
 permanent_panel_update_rules() (
-    plan=$(panel_read providers/rules rules-plan) || exit 1
+    cursor="$CRASHDIR/configs/.rules-next"
+    resume=
+    if [ -f "$cursor" ] && [ ! -L "$cursor" ]; then IFS= read -r resume <"$cursor" || resume=; fi
+    plan=$(panel_read providers/rules rules-plan "$resume") || exit 1
     started=$(direct_now) || exit 1
     deadline=$((started + 75))
-    tries=0 uncertain=no report=
+    uncertain=no report= next_rule=
     while IFS=' ' read -r eligible encoded extra; do
         [ -n "$eligible" ] || continue
         [ -z "$extra" ] && [ -n "$encoded" ] || exit 1
         case "$eligible" in yes|no) ;; *) exit 1 ;; esac
-        status=skipped
-        if [ "$eligible" = yes ] && [ "$uncertain" = no ] && [ "$tries" -lt 16 ]; then
+        status=unsupported
+        if [ "$eligible" = yes ] && [ "$uncertain" = yes ]; then
+            status=blocked
+        elif [ "$eligible" = yes ]; then
+            status=budget
             now=$(direct_now) || exit 1
             # Give the core's 20-second HTTP vehicle a full request window.
             if [ "$((now + 25))" -le "$deadline" ]; then
-                tries=$((tries + 1))
                 if code=$(permanent_panel_controller PUT "providers/rules/$encoded"); then
                     case "$code" in
                         204) status=updated ;;
@@ -75,11 +80,21 @@ permanent_panel_update_rules() (
                 fi
             fi
         fi
+        case "$status" in
+            budget|blocked) [ -n "$next_rule" ] || next_rule=$encoded ;;
+        esac
         report="${report}${status} ${encoded}
 "
     done <<PLAN
 $plan
 PLAN
+    # Runtime tmpfs only. Resume on the next explicit click, never auto-retry.
+    if [ -n "$next_rule" ]; then
+        (umask 077; set -C; printf '%s\n' "$next_rule" >"$cursor.$$") &&
+            mv -f "$cursor.$$" "$cursor" || rm -f "$cursor.$$"
+    else
+        rm -f "$cursor"
+    fi
     printf '%s' "$report" | lua "$helper" rules-report 2>/dev/null
 )
 
@@ -88,7 +103,7 @@ permanent_panel_control_locked() (
     [ -f "$helper" ] && [ ! -L "$helper" ] || exit 1
     panel_read() {
         raw=$(permanent_panel_controller GET "$1") || return 1
-        printf '%s' "$raw" | lua "$helper" "$2" 2>/dev/null
+        printf '%s' "$raw" | lua "$helper" "$2" "${3:-}" 2>/dev/null
     }
     case "$1" in
         mode) panel_read configs mode ;;

@@ -13,5 +13,5 @@
             printf '%s\n%s\n' "$group" "$node"
             [ -z "$sources" ] || printf '%s' "$sources" | tr -d '\n'
             printf '\n%s' "$inventory"
-        } | lua "$CRASHDIR/libs/nodes.lua" "$1"
+        } | lua "$CRASHDIR/libs/nodes.lua" "$1" "$TMPDIR/config.yaml"
     }

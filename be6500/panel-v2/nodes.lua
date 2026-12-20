@@ -133,8 +133,52 @@ for name,p in pairs(proxies) do
     end
 end
 if op ~= "groups" then os.exit(1) end
+-- Only rank existing selectors. No configuration text leaves the router.
+-- Read the active runtime copy, never a staged upload or a retired slot.
+local function groupOrder(path)
+    local order={}
+    local f=path and io.open(path,"rb")
+    if not f then return order end
+    local yaml=f:read(262145)
+    f:close()
+    if not yaml or #yaml>262144 then return order end
+    local inside,indent,field,rank=false,nil,nil,0
+    for line in yaml:gmatch("[^\r\n]+") do
+        if line:match("^proxy%-groups:%s*$") or line:match("^proxy%-groups:%s*#") then
+            inside=true
+        elseif inside and not line:match("^%s*#") then
+            if line:match("^[%w_%-]+:") then break end
+            local pad,gap,rest=line:match("^( *)%-( +)(.*)$")
+            if pad and (not indent or #pad==indent) then
+                indent,field,rank=#pad,#pad+1+#gap,rank+1
+                line=rest:gsub("^%{%s*","")
+            elseif field and #line:match("^ *")==field then
+                line=line:sub(field+1)
+            else line="" end
+            local value=line:match("^name%s*:%s*(.+)")
+            if value then
+                local name
+                if value:sub(1,1)=='"' then
+                    local ok,decoded=pcall(json.decode,value:match('^(".-")%s*[,}#]') or value)
+                    if ok then name=decoded end
+                elseif value:sub(1,1)=="'" then
+                    name=value:match("^'(.-)'%s*[,}#]") or value:match("^'(.*)'%s*$")
+                    if name then name=name:gsub("''","'") end
+                else
+                    name=value:gsub("%s+#.*$",""):gsub("%s+$","")
+                    if not proxies[name] then name=name:match("^([^,}]+)") end
+                end
+                if valid(name) and not order[name] then order[name]=rank end
+            end
+        end
+    end
+    return order
+end
+local rank=groupOrder(arg[2])
 table.sort(list,function(a,b)
-    if a.name == "GLOBAL" then return false end
-    return b.name == "GLOBAL" or a.name < b.name
+    if a.name=="GLOBAL" or b.name=="GLOBAL" then return b.name=="GLOBAL" and a.name~="GLOBAL" end
+    local i,j=rank[a.name] or math.huge,rank[b.name] or math.huge
+    if i~=j then return i<j end
+    return a.name<b.name
 end)
 print(#list == 0 and '{"groups":[]}' or json.encode({groups=list}))

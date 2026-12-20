@@ -16,9 +16,13 @@ end
 
 if action == "rules-report" then
     local report = {updated = {}, failed = {}, skipped = {}, uncertain = {}}
-    local seen, limit = {}, 0
+    local seen, limit, reasons = {}, 0, {}
     for line in io.lines() do
         local status, encoded = line:match("^(%l+) ([a-zA-Z0-9._~%%%-]+)$")
+        if status=="budget" or status=="unsupported" or status=="blocked" then
+            reasons[#reasons+1]=status
+            status="skipped"
+        end
         if not status or not report[status] then fail() end
         local name = encoded:gsub("%%([0-9A-F][0-9A-F])", function(part)
             return string.char(tonumber(part, 16))
@@ -29,7 +33,8 @@ if action == "rules-report" then
         table.insert(report[status], name)
     end
     print('{"updated":' .. array(report.updated) .. ',"failed":' .. array(report.failed)
-        .. ',"skipped":' .. array(report.skipped) .. ',"uncertain":' .. array(report.uncertain) .. '}')
+        .. ',"skipped":' .. array(report.skipped)
+        .. (#reasons>0 and ',"skipReasons":' .. array(reasons) or '') .. ',"uncertain":' .. array(report.uncertain) .. '}')
     return
 end
 
@@ -54,7 +59,7 @@ elseif action == "rules" or action == "rules-plan" then
             or type(count) ~= "number" or count < 0 or count > 2147483647 or count % 1 ~= 0 then fail() end
         table.insert(providers, {
             name = name, updatedAt = at, ruleCount = count,
-            updatable = p.vehicleType == "HTTP" and p.format == "MrsRule"
+            updatable = p.vehicleType == "HTTP"
         })
         if #providers > 128 then fail() end
     end
@@ -62,7 +67,14 @@ elseif action == "rules" or action == "rules-plan" then
     if action == "rules" then
         print('{"rules":' .. array(providers) .. '}')
     else
-        for _, p in ipairs(providers) do
+        local first=1
+        if arg[2] and arg[2]~="" then
+            for i,p in ipairs(providers) do
+                if escape(p.name)==arg[2] then first=i; break end
+            end
+        end
+        for i=0,#providers-1 do
+            local p=providers[(first-1+i)%#providers+1]
             print((p.updatable and "yes" or "no") .. " " .. escape(p.name))
         end
     end
